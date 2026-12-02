@@ -1,26 +1,134 @@
-@import "tailwindcss";
+/* Pretendard 가변 폰트 */
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
+
+@import 'tailwindcss';
+
+/*
+ * TRIP QUEST KOREA
+ * 공통 디자인 설정
+ *
+ * 기존 Tailwind sky / slate 색상 유지
+ */
 
 :root {
   --background: #ffffff;
   --foreground: #171717;
 }
 
+/* 공통 디자인 토큰 */
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+
+  --font-sans:
+    'Pretendard Variable', Pretendard, var(--font-geist-sans), -apple-system,
+    BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic',
+    'Noto Sans CJK KR', 'Noto Sans CJK JP', 'Noto Sans CJK SC', Arial,
+    sans-serif;
+
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+/*
+ * 페이지 내부 이동
+ *
+ * 챌린지 상세 페이지에서
+ * 특정 Mission으로 이동할 때 활용한다.
+ */
+html {
+  scroll-behavior: smooth;
 }
 
+/* 공통 페이지 스타일 */
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+
+  font-family: var(--font-sans);
+
+  letter-spacing: -0.01em;
+
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/*
+ * 다국어 글자 표시
+ *
+ * 한국어는 단어 단위로 줄바꿈하고,
+ * 긴 문자열은 영역 밖으로 넘치지 않도록 한다.
+ */
+html[lang='ko'] body {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+/*
+ * 일본어와 중국어는
+ * 각 언어의 기본 줄바꿈 규칙을 유지한다.
+ */
+html[lang='ja'] body,
+html[lang='zh-CN'] body {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+/* 입력 요소 공통 폰트 */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/*
+ * 텍스트 선택 색상
+ *
+ * 기존 하늘색 디자인과 통일한다.
+ */
+::selection {
+  background: var(--color-sky-200);
+  color: var(--color-sky-950);
+}
+
+/*
+ * 키보드 접근성
+ *
+ * Tab 키를 이용하여 이동할 때
+ * 현재 선택된 요소를 명확하게 표시한다.
+ */
+/* 키보드 접근성 유지 */
+:focus-visible {
+  outline: 2px solid var(--color-sky-300);
+  outline-offset: 2px;
+}
+
+/* 언어 선택창 포커스 스타일 */
+#language-select:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+#language-select:focus-visible {
+  border-radius: 6px;
+  box-shadow: 0 0 0 2px var(--color-sky-200);
+}
+/*
+ * 스크롤바 디자인
+ */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-slate-300) transparent;
+}
+
+/*
+ * 애니메이션 및 움직임 최소화 설정
+ *
+ * 운영체제에서 움직임 감소를 설정한
+ * 사용자의 접근성을 고려한다.
+ */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
 }

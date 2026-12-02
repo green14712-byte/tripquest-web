@@ -115,8 +115,8 @@ export default function SiteHeader() {
               {t('language')}
             </label>
 
-            <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-2">
-              <span className="text-sm" aria-hidden="true">
+            <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-2 transition-colors hover:border-sky-300 focus-within:border-sky-400 focus-within:ring-2 focus-within:ring-sky-100">
+              <span className="pointer-events-none text-sm" aria-hidden="true">
                 🌐
               </span>
 
@@ -126,7 +126,11 @@ export default function SiteHeader() {
                 onChange={(event) =>
                   handleLanguageChange(event.target.value as Locale)
                 }
-                className="cursor-pointer bg-transparent py-2 pr-1 text-sm font-semibold text-slate-700 outline-none"
+                className="cursor-pointer appearance-none border-0 bg-transparent py-2 pr-6 text-sm font-semibold text-slate-700 outline-none focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0"
+                style={{
+                  outline: 'none',
+                  boxShadow: 'none',
+                }}
               >
                 {localeOptions.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -134,6 +138,20 @@ export default function SiteHeader() {
                   </option>
                 ))}
               </select>
+
+              {/* 언어 선택 화살표 */}
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </div>
           </div>
 

@@ -258,7 +258,7 @@ function MissionPhoto({
   const canDisplay = Boolean(mission.photoImageUrl) && !imageError
 
   return (
-    <div className="relative overflow-hidden bg-slate-100">
+    <div className="relative h-44 self-start overflow-hidden bg-slate-100 sm:h-48">
       {canDisplay ? (
         <img
           src={mission.photoImageUrl!}
@@ -266,7 +266,7 @@ function MissionPhoto({
             name: mission.title,
           })}
           onError={() => setImageError(true)}
-          className={`h-64 w-full object-cover transition sm:h-72 lg:h-full lg:min-h-80 ${
+          className={`h-full w-full object-cover transition ${
             completed ? 'brightness-90' : ''
           }`}
           style={{
@@ -274,12 +274,12 @@ function MissionPhoto({
           }}
         />
       ) : (
-        <div className="flex h-56 flex-col items-center justify-center px-5 text-center sm:h-64 lg:h-full lg:min-h-80">
-          <span className="text-5xl" aria-hidden="true">
+        <div className="flex h-full flex-col items-center justify-center px-3 text-center">
+          <span className="text-3xl" aria-hidden="true">
             🏞️
           </span>
 
-          <p className="mt-3 text-sm font-bold text-slate-600">
+          <p className="mt-2 text-xs font-bold text-slate-600">
             {!mission.hasPhotoImage
               ? t('missionPhotoMissing')
               : t('missionPhotoFailed')}
@@ -287,12 +287,12 @@ function MissionPhoto({
         </div>
       )}
 
-      <div className="absolute left-4 top-4 rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-white backdrop-blur">
+      <div className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-1 text-xs font-bold text-white backdrop-blur">
         {t('destination')}
       </div>
 
       {completed && (
-        <div className="absolute right-4 top-4 flex items-center gap-1.5 rounded-full bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shadow">
+        <div className="absolute right-2 top-2 flex items-center gap-1.5 rounded-full bg-emerald-500 px-2 py-1 text-xs font-bold text-white shadow">
           <span>✓</span>
           <span>{t('completed')}</span>
         </div>
@@ -467,15 +467,13 @@ function RewardBadgePreview({
     badge.originalName?.trim() !== badge.name.trim()
 
   return (
-    <section className="mb-10 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
-      <h2 className="text-xl font-black text-slate-900 sm:text-2xl">
-        {copy.title}
-      </h2>
-      <p className="mt-2 text-sm leading-6 text-slate-500">
+    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <h2 className="text-base font-extrabold text-slate-900">{copy.title}</h2>
+      <p className="mt-1 text-xs leading-5 text-slate-500">
         {completed ? copy.completedDescription : copy.description}
       </p>
-      <div className="mt-5 flex flex-col items-center gap-5 rounded-2xl bg-slate-50 p-5 sm:flex-row sm:gap-8">
-        <div className="relative h-36 w-36 shrink-0 sm:h-44 sm:w-44">
+      <div className="mt-3 flex flex-col items-center gap-3 rounded-xl bg-slate-50 p-3">
+        <div className="relative h-24 w-24 shrink-0">
           <svg
             viewBox="0 0 200 200"
             className="h-full w-full drop-shadow-lg"
@@ -510,15 +508,15 @@ function RewardBadgePreview({
           </svg>
           {challenge.badgeCenterType === 'ICON' && (
             <div
-              className="pointer-events-none absolute inset-0 flex items-center justify-center text-5xl"
+              className="pointer-events-none absolute inset-0 flex items-center justify-center text-3xl"
               aria-hidden="true"
             >
               {icon}
             </div>
           )}
         </div>
-        <div className="min-w-0 flex-1 text-center sm:text-left">
-          <h3 className="wrap-break-word text-xl font-black text-slate-900">
+        <div className="w-full min-w-0 text-center">
+          <h3 className="wrap-break-word text-base font-extrabold text-slate-900">
             {badge.name}
           </h3>
           {showOriginal && (
@@ -530,20 +528,20 @@ function RewardBadgePreview({
             </p>
           )}
           <p
-            className="mt-2 text-lg tracking-wide text-amber-500"
+            className="mt-1 text-base tracking-wide text-amber-500"
             aria-label={`${copy.difficulty}: ${difficulty}/5`}
           >
             {'★'.repeat(difficulty)}
           </p>
           {badge.description && (
-            <p className="mt-3 whitespace-pre-wrap wrap-break-word text-sm leading-7 text-slate-600">
+            <p className="mt-2 whitespace-pre-wrap wrap-break-word text-xs leading-5 text-slate-600">
               {badge.description}
             </p>
           )}
           {completed && (
             <Link
               href="/my/badges"
-              className="mt-4 inline-flex text-sm font-bold text-sky-700 hover:text-sky-900"
+              className="mt-3 inline-flex text-sm font-bold text-sky-700 hover:text-sky-900"
             >
               {copy.cabinet} →
             </Link>
@@ -558,6 +556,8 @@ export default function ChallengeDetailPage() {
   const t = useTranslations('ChallengeDetail')
 
   const apiErrorT = useTranslations('ApiErrors')
+
+  const homeT = useTranslations('Home')
 
   const locale = useLocale()
 
@@ -2087,8 +2087,45 @@ export default function ChallengeDetailPage() {
     )
   }
 
+  const statusLabel =
+    challenge.status === 'ACTIVE'
+      ? t('active')
+      : challenge.status === 'PAUSED'
+        ? homeT('status.paused')
+        : challenge.status === 'ENDED'
+          ? homeT('status.ended')
+          : challenge.status
+
+  const statusStyle =
+    challenge.status === 'ACTIVE'
+      ? 'bg-emerald-500/80 text-white'
+      : challenge.status === 'PAUSED'
+        ? 'bg-amber-500/90 text-slate-900'
+        : 'bg-slate-700/80 text-white'
+
+  const routeModeLabel =
+    challenge.routeMode === 'WALKING'
+      ? t('walking')
+      : challenge.routeMode === 'CYCLING'
+        ? t('cycling')
+        : t('driving')
+
+  const reviewButtonLabel =
+    currentUser?.role === 'USER' && reviewEligibility?.canEditReview
+      ? t('editReview')
+      : currentUser?.role === 'USER' && reviewEligibility?.canWriteReview
+        ? t('writeReview')
+        : t('viewReviews')
+
+  const progressPercent =
+    progress && Number.isFinite(progress.progressPercent)
+      ? Math.min(100, Math.max(0, progress.progressPercent))
+      : 0
+
+  const progressBarColor = progress?.completed ? 'bg-emerald-500' : 'bg-sky-500'
+
   return (
-    <main className="min-h-screen bg-slate-50 pb-20">
+    <main className="min-h-screen bg-slate-50 pb-12">
       {/* 상단 네비게이션 */}
       <section className="border-b border-slate-200 bg-white">
         <div className="mx-auto max-w-6xl px-4 py-4 sm:px-6">
@@ -2133,24 +2170,26 @@ export default function ChallengeDetailPage() {
         )}
 
         <div className="relative mx-auto flex min-h-105 max-w-6xl flex-col justify-end px-4 py-10 sm:px-6 sm:py-14 lg:flex-row lg:items-end lg:justify-between lg:gap-10">
-          <div className="max-w-3xl">
+          <div className="min-w-0 max-w-3xl">
             <div className="mb-5 flex flex-wrap gap-2">
               <span className="rounded-full border border-white/20 bg-black/20 px-3 py-1.5 text-xs font-bold backdrop-blur">
                 📍 {challenge.region ?? t('regionUnknown')}
               </span>
 
-              <span className="rounded-full border border-white/20 bg-emerald-500/80 px-3 py-1.5 text-xs font-bold shadow-sm backdrop-blur">
-                {challenge.status === 'ACTIVE' ? t('active') : challenge.status}
+              <span
+                className={`rounded-full border border-white/20 ${statusStyle} px-3 py-1.5 text-xs font-bold shadow-sm backdrop-blur`}
+              >
+                {statusLabel}
               </span>
             </div>
 
             {/* 기관이 작성한 Challenge 제목 */}
-            <h1 className="text-3xl font-black tracking-tight sm:text-5xl">
+            <h1 className="wrap-break-word text-3xl font-black tracking-tight sm:text-5xl">
               {challenge.title}
             </h1>
 
             {/* 기관이 작성한 Challenge 설명 */}
-            <p className="mt-4 max-w-2xl whitespace-pre-wrap text-sm leading-7 text-white/85 sm:text-base">
+            <p className="mt-4 max-w-2xl whitespace-pre-wrap wrap-break-word text-sm leading-7 text-white/85 sm:text-base">
               {challenge.description ?? t('noDescription')}
             </p>
 
@@ -2184,13 +2223,7 @@ export default function ChallengeDetailPage() {
                 href={`/challenges/${challenge.id}/reviews`}
                 className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-black text-sky-700 shadow-sm transition hover:bg-sky-50"
               >
-                {currentUser?.role === 'USER' &&
-                reviewEligibility?.canEditReview
-                  ? t('editReview')
-                  : currentUser?.role === 'USER' &&
-                      reviewEligibility?.canWriteReview
-                    ? t('writeReview')
-                    : t('viewReviews')}
+                {reviewButtonLabel}
 
                 <span aria-hidden="true">→</span>
               </Link>
@@ -2250,656 +2283,650 @@ export default function ChallengeDetailPage() {
         </div>
       </section>
 
-      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
-        {/* 현재 지급 중인 완료 배지 미리보기 */}
-        {String(challenge.id) === challengeId && (
-          <RewardBadgePreview
-            challenge={challenge}
-            missionCount={missions.length}
-            locale={locale}
-            completed={
-              currentUser?.role === 'USER' && progress?.completed === true
-            }
-          />
-        )}
+      <div className="mx-auto max-w-360 px-5 py-5 sm:px-8 lg:px-12">
+        <div className="grid items-start gap-5 lg:has-[>aside:not(:empty)]:grid-cols-[minmax(0,1fr)_320px] xl:has-[>aside:not(:empty)]:grid-cols-[minmax(0,1fr)_340px]">
+          <aside className="relative min-w-0 space-y-3 empty:hidden lg:sticky lg:top-4 lg:col-start-2 lg:row-start-1 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:p-1">
+            {currentUser?.role === 'USER' && progress?.joined && (
+              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <p className="text-sm font-bold text-sky-700">
+                  {t('myProgress')}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <p
+                    className={`text-3xl font-extrabold tracking-tight ${progress.completed ? 'text-emerald-600' : 'text-slate-900'}`}
+                  >
+                    {progressPercent}%
+                  </p>
+                  <span
+                    className={`rounded-full px-2.5 py-1 text-xs font-semibold ${progress.completed ? 'bg-emerald-50 text-emerald-700' : 'bg-sky-50 text-sky-700'}`}
+                  >
+                    {progress.completed ? t('challengeCompleted') : t('joined')}
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label={t('myProgress')}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPercent}
+                  className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${progressBarColor}`}
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+                {/* 실제 완료한 미션의 ID를 기준으로 표시 */}
+                {missions.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1" aria-hidden="true">
+                    {missions.map((mission) => (
+                      <span
+                        key={mission.id}
+                        title={mission.title}
+                        className={`h-1.5 min-w-2 flex-1 rounded-full ${isMissionCompleted(mission.id) ? 'bg-emerald-500' : 'bg-slate-200'}`}
+                      />
+                    ))}
+                  </div>
+                )}
+                <p className="mt-3 text-sm font-bold text-slate-800">
+                  {t('missionProgress', {
+                    completed: progress.completedMissionCount,
+                    total: progress.totalMissionCount,
+                  })}
+                </p>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  {progress.completed ? t('allCompleted') : t('remaining')}
+                </p>
+                <p className="mt-2 text-xs text-slate-500">
+                  {t('joinedDate', { date: formatDateTime(progress.joinedAt) })}
+                </p>
+              </section>
+            )}
 
-        {/* Challenge 요약 지도 */}
-        <section className="mb-10">
-          <div className="mb-6">
-            <p className="text-sm font-bold text-sky-600">ROUTE OVERVIEW</p>
+            {/* 현재 지급 중인 배지: 실제 획득 배지는 장식장에서 확인 */}
+            {String(challenge.id) === challengeId && (
+              <RewardBadgePreview
+                challenge={challenge}
+                missionCount={missions.length}
+                locale={locale}
+                completed={
+                  currentUser?.role === 'USER' && progress?.completed === true
+                }
+              />
+            )}
+          </aside>
 
-            <h2 className="mt-1 text-3xl font-black text-slate-900">
-              {t('routeTitle')}
-            </h2>
-
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-500 sm:text-base">
-              {t('routeDescription')}
-            </p>
-          </div>
-
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <ChallengeSummaryMap
-              missions={missions}
-              completedMissionIds={progress?.completedMissionIds ?? []}
-              routeMode={challenge.routeMode}
-            />
-
-            <aside className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-              <p className="text-sm font-bold text-sky-600">{t('overview')}</p>
-
-              <div className="mt-4 grid grid-cols-2 gap-3">
-                <div className="rounded-2xl bg-slate-50 p-4">
-                  <p className="text-xs font-bold text-slate-400">
+          {/* 본문 */}
+          <div className="min-w-0 space-y-5 lg:col-start-1 lg:row-start-1">
+            {/* 챌린지 요약 지도와 미션 바로가기 */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+              <p className="text-xs font-bold tracking-wide text-sky-600">
+                ROUTE OVERVIEW
+              </p>
+              <h2 className="mt-1 text-xl font-extrabold text-slate-900">
+                {t('routeTitle')}
+              </h2>
+              <p className="mt-1 text-sm leading-5 text-slate-500">
+                {t('routeDescription')}
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="min-w-0 rounded-xl bg-slate-50 p-3">
+                  <p className="text-xs font-semibold text-slate-500">
                     {t('totalMissions')}
                   </p>
-
-                  <p className="mt-1 text-2xl font-black text-slate-900">
+                  <p className="mt-1 text-lg font-extrabold text-slate-900">
                     {missions.length}
                   </p>
                 </div>
-
-                <div className="rounded-2xl bg-slate-50 p-4">
-                  <p className="text-xs font-bold text-slate-400">
+                <div className="min-w-0 rounded-xl bg-slate-50 p-3">
+                  <p className="text-xs font-semibold text-slate-500">
                     {t('transport')}
                   </p>
-
-                  <p className="mt-1 text-sm font-black text-slate-900">
-                    {challenge.routeMode === 'WALKING'
-                      ? t('walking')
-                      : challenge.routeMode === 'CYCLING'
-                        ? t('cycling')
-                        : t('driving')}
+                  <p className="mt-1 wrap-break-word text-sm font-bold text-slate-900">
+                    {routeModeLabel}
                   </p>
                 </div>
               </div>
-
-              <div className="mt-6">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="font-black text-slate-900">{t('routeOrder')}</p>
-
-                  <span className="text-xs font-bold text-slate-400">
-                    {t('institutionOrder')}
-                  </span>
-                </div>
-
-                {missions.length === 0 ? (
-                  <p className="mt-4 text-sm text-slate-500">
-                    {t('noPublicMissions')}
-                  </p>
-                ) : (
-                  <div className="mt-4 space-y-3">
-                    {missions.map((mission, index) => {
-                      const completed = isMissionCompleted(mission.id)
-
-                      return (
-                        <div
-                          key={mission.id}
-                          className="flex items-center gap-3 rounded-2xl bg-slate-50 px-3 py-3"
-                        >
-                          <div
-                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-black text-white ${
-                              completed ? 'bg-emerald-500' : 'bg-sky-600'
-                            }`}
-                          >
-                            {index + 1}
-                          </div>
-
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-bold text-slate-800">
-                              {mission.title}
-                            </p>
-
-                            {completed && (
-                              <p className="mt-0.5 text-xs font-bold text-emerald-600">
-                                {t('completed')}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-
-                <p className="mt-5 text-xs leading-5 text-slate-500">
-                  {t('routeNotice')}
-                </p>
-              </div>
-            </aside>
-          </div>
-        </section>
-
-        {/* USER Challenge 진행률 */}
-        {currentUser?.role === 'USER' && progress?.joined && (
-          <section className="mb-12 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-            <div className="p-6 sm:p-8">
-              <div className="flex flex-wrap items-end justify-between gap-5">
-                <div>
-                  <p className="text-sm font-bold text-emerald-600">
-                    {t('myProgress')}
-                  </p>
-
-                  <div className="mt-2 flex items-end gap-3">
-                    <p className="text-3xl font-black text-slate-900 sm:text-4xl">
-                      {progress.completedMissionCount}
-
-                      <span className="text-lg font-bold text-slate-400">
-                        {' '}
-                        / {progress.totalMissionCount}
-                      </span>
-                    </p>
-
-                    <p className="pb-1 text-sm font-bold text-slate-500">
-                      {t('missionCompleted')}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="text-right">
-                  <p className="text-4xl font-black text-emerald-600">
-                    {progress.progressPercent}%
-                  </p>
-
-                  {progress.completed && (
-                    <p className="mt-1 text-sm font-bold text-emerald-600">
-                      🎉 {t('challengeCompleted')}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-6 h-3 overflow-hidden rounded-full bg-slate-100">
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.max(0, progress.progressPercent),
-                    )}%`,
-                  }}
+              <div className="relative isolate mt-4 min-w-0 overflow-hidden rounded-xl">
+                <ChallengeSummaryMap
+                  missions={missions}
+                  completedMissionIds={progress?.completedMissionIds ?? []}
+                  routeMode={challenge.routeMode}
                 />
               </div>
-
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm">
-                <p className="text-slate-500">
-                  {t('joinedDate', {
-                    date: formatDateTime(progress.joinedAt),
-                  })}
-                </p>
-
-                <p className="font-semibold text-slate-600">
-                  {progress.completed ? t('allCompleted') : t('remaining')}
-                </p>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-bold text-slate-900">{t('routeOrder')}</h3>
+                <span className="text-xs text-slate-500">
+                  {t('institutionOrder')}
+                </span>
               </div>
-            </div>
-          </section>
-        )}
-
-        {/* Mission 목록 */}
-        <section>
-          <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p className="text-sm font-bold text-sky-600">TRIP QUEST</p>
-
-              <h2 className="mt-1 text-3xl font-black text-slate-900">
-                {t('missionTitle')}
-              </h2>
-
-              <p className="mt-2 text-sm leading-6 text-slate-500 sm:text-base">
-                {t('missionDescription')}
-              </p>
-            </div>
-
-            <p className="rounded-full bg-white px-4 py-2 text-sm font-bold text-slate-500 shadow-sm">
-              {t('missionCount', {
-                count: missions.length,
-              })}
-            </p>
-          </div>
-
-          {missions.length === 0 ? (
-            <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center shadow-sm">
-              <p className="text-slate-600">{t('noMissions')}</p>
-            </div>
-          ) : (
-            <div className="space-y-8">
-              {missions.map((mission, index) => {
-                const completed = isMissionCompleted(mission.id)
-
-                const verifying = verifyingMissionId === mission.id
-
-                const verificationBusy = verifyingMissionId !== null
-
-                const locationAvailable = canUseLocationVerification(mission)
-
-                const mapExpanded = expandedMaps[mission.id] ?? false
-
-                const photoState =
-                  completionPhotos[mission.id] ??
-                  createEmptyCompletionPhotoState()
-
-                const photoBusy = photoState.saving || photoState.deleting
-
-                const missionErrorMessage = getLocalizedErrorMessage(
-                  missionErrors[mission.id],
-                )
-
-                const photoErrorMessage = getLocalizedErrorMessage(
-                  photoState.error,
-                )
-
-                return (
-                  <article
-                    key={mission.id}
-                    className={`overflow-hidden rounded-3xl border bg-white shadow-sm transition ${
-                      completed
-                        ? 'border-emerald-200 shadow-emerald-100/40'
-                        : 'border-slate-200'
-                    }`}
-                  >
-                    <div className="grid lg:grid-cols-[44%_56%]">
-                      <MissionPhoto mission={mission} completed={completed} />
-
-                      <div className="flex flex-col p-5 sm:p-7 lg:p-8">
-                        <div className="flex flex-wrap items-start justify-between gap-4">
-                          <div className="flex min-w-0 items-start gap-3">
-                            <div
-                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-black ${
-                                completed
-                                  ? 'bg-emerald-100 text-emerald-700'
-                                  : 'bg-sky-100 text-sky-700'
-                              }`}
-                            >
-                              {completed ? '✓' : index + 1}
-                            </div>
-
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
-                                {t('missionNumber', {
-                                  number: String(index + 1).padStart(2, '0'),
-                                })}
-                              </p>
-
-                              {/* 기관이 작성한 Mission 제목 */}
-                              <h3 className="mt-1 text-xl font-black text-slate-900 sm:text-2xl">
-                                {mission.title}
-                              </h3>
-                            </div>
-                          </div>
-
+              {missions.length === 0 ? (
+                <p className="mt-3 text-sm text-slate-500">
+                  {t('noPublicMissions')}
+                </p>
+              ) : (
+                <ol className="mt-3 space-y-2">
+                  {missions.map((mission, index) => {
+                    const completed = isMissionCompleted(mission.id)
+                    return (
+                      <li key={mission.id}>
+                        <a
+                          href={`#mission-${mission.id}`}
+                          className={`group flex min-w-0 items-center gap-3 rounded-xl border px-3 py-2 transition ${completed ? 'border-emerald-100 bg-emerald-50' : 'border-slate-200 bg-slate-50 hover:border-sky-300 hover:bg-sky-50'}`}
+                        >
                           <span
-                            className={`rounded-full px-3 py-1.5 text-xs font-bold ${getVerificationModeStyle(
-                              mission.verificationMode,
-                            )}`}
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${completed ? 'bg-emerald-500' : 'bg-sky-600'}`}
                           >
-                            {getVerificationModeLabel(mission.verificationMode)}
+                            {completed ? '✓' : index + 1}
                           </span>
-                        </div>
-
-                        {/* 기관이 등록한 주소 */}
-                        {mission.address && (
-                          <p className="mt-5 flex gap-2 text-sm leading-6 text-slate-500">
-                            <span aria-hidden="true">📍</span>
-
-                            <span>{mission.address}</span>
-                          </p>
-                        )}
-
-                        {/* 기관이 작성한 Mission 설명 */}
-                        <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-slate-600 sm:text-base">
-                          {mission.description ?? t('noMissionDescription')}
-                        </p>
-
-                        <div className="mt-6 flex flex-wrap gap-2">
-                          <span className="rounded-full bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">
-                            {t('radius', {
-                              meters: mission.verificationRadius,
-                            })}
+                          <span className="min-w-0 flex-1 wrap-break-word text-sm font-semibold text-slate-800">
+                            {mission.title}
                           </span>
-
-                          <span className="rounded-full bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">
-                            {getVerificationModeLabel(mission.verificationMode)}
-                          </span>
-                        </div>
-
-                        {/* 기관이 작성한 QR 설치 위치 */}
-                        {mission.qrLocationNote && (
-                          <div className="mt-5 rounded-2xl bg-violet-50 p-4">
-                            <p className="text-xs font-bold text-violet-500">
-                              {t('qrLocation')}
-                            </p>
-
-                            <p className="mt-1 text-sm font-semibold leading-6 text-violet-700">
-                              {mission.qrLocationNote}
-                            </p>
-                          </div>
-                        )}
-
-                        {/* Mission 지도 펼치기 */}
-                        <div className="mt-6">
-                          <button
-                            type="button"
-                            onClick={() => toggleMissionMap(mission.id)}
-                            className="flex w-full items-center justify-between rounded-2xl border border-slate-200 px-4 py-3 text-left text-sm font-bold text-slate-700 transition hover:border-sky-200 hover:bg-sky-50"
-                          >
-                            <span className="flex items-center gap-2">
-                              <span aria-hidden="true">🗺️</span>
-
-                              <span>
-                                {mapExpanded ? t('collapseMap') : t('showMap')}
-                              </span>
-                            </span>
-
-                            <span className="text-slate-400">
-                              {mapExpanded ? '▲' : '▼'}
-                            </span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Mission 위치 지도 */}
-                    {mapExpanded && (
-                      <div className="border-t border-slate-100 bg-slate-50 p-4 sm:p-6">
-                        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <p className="font-bold text-slate-900">
-                              {t('verifyLocation')}
-                            </p>
-
-                            <p className="mt-1 text-sm text-slate-500">
-                              {t('mapNotice')}
-                            </p>
-                          </div>
-
-                          <span className="rounded-full bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-700">
-                            {t('allowedRadius', {
-                              meters: mission.verificationRadius,
-                            })}
-                          </span>
-                        </div>
-
-                        <MissionLocationMap
-                          latitude={mission.latitude}
-                          longitude={mission.longitude}
-                          radius={mission.verificationRadius}
-                          readOnly
-                        />
-                      </div>
-                    )}
-
-                    {/* 인증 오류 */}
-                    {missionErrorMessage && (
-                      <div
-                        role="alert"
-                        className="border-t border-red-100 bg-red-50 px-5 py-4 sm:px-7"
-                      >
-                        <p className="text-sm font-semibold leading-6 text-red-700">
-                          {missionErrorMessage}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* 인증 성공 */}
-                    {missionMessages[mission.id] && (
-                      <div
-                        role="status"
-                        className="border-t border-emerald-100 bg-emerald-50 px-5 py-4 sm:px-7"
-                      >
-                        <p className="text-sm font-semibold leading-6 text-emerald-700">
-                          {t(missionMessages[mission.id], {
-                            meters: missionDistances[mission.id] ?? 0,
-                          })}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* 완료된 Mission */}
-                    {completed ? (
-                      <div className="border-t border-emerald-100 bg-emerald-50/50 p-5 sm:p-7">
-                        <div className="flex flex-wrap items-start justify-between gap-4">
-                          <div>
-                            <p className="text-sm font-black text-emerald-700">
-                              ✓ {t('missionCompleted')}
-                            </p>
-
-                            <p className="mt-1 text-sm leading-6 text-slate-600">
-                              {t('photoNotice')}
-                            </p>
-                          </div>
-
-                          {photoState.hasPhotoImage && (
-                            <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-700">
-                              {t('photoRegistered')}
+                          {completed && (
+                            <span className="shrink-0 text-xs font-semibold text-emerald-700">
+                              {t('completed')}
                             </span>
                           )}
-                        </div>
+                          <span
+                            aria-hidden="true"
+                            className="shrink-0 text-slate-400 group-hover:text-sky-600"
+                          >
+                            →
+                          </span>
+                        </a>
+                      </li>
+                    )
+                  })}
+                </ol>
+              )}
+              <p className="mt-3 text-xs leading-5 text-slate-500">
+                {t('routeNotice')}
+              </p>
+            </section>
 
-                        {photoState.loading ? (
-                          <div className="mt-5 rounded-2xl bg-white p-6 text-center">
-                            <p className="text-sm font-semibold text-slate-500">
-                              {t('photoLoading')}
+            {/* Mission 목록 */}
+            <section>
+              <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-sky-600">TRIP QUEST</p>
+
+                  <h2 className="mt-1 text-xl font-extrabold text-slate-900 sm:text-2xl">
+                    {t('missionTitle')}
+                  </h2>
+
+                  <p className="mt-1 text-sm leading-5 text-slate-500">
+                    {t('missionDescription')}
+                  </p>
+                </div>
+
+                <p className="rounded-full bg-white px-3 py-1.5 text-xs font-bold text-slate-500 ring-1 ring-slate-200">
+                  {t('missionCount', {
+                    count: missions.length,
+                  })}
+                </p>
+              </div>
+
+              {missions.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+                  <p className="text-slate-600">{t('noMissions')}</p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {missions.map((mission, index) => {
+                    const completed = isMissionCompleted(mission.id)
+
+                    const verifying = verifyingMissionId === mission.id
+
+                    const verificationBusy = verifyingMissionId !== null
+
+                    const locationAvailable =
+                      canUseLocationVerification(mission)
+
+                    const mapExpanded = expandedMaps[mission.id] ?? false
+
+                    const photoState =
+                      completionPhotos[mission.id] ??
+                      createEmptyCompletionPhotoState()
+
+                    const photoBusy = photoState.saving || photoState.deleting
+
+                    const missionErrorMessage = getLocalizedErrorMessage(
+                      missionErrors[mission.id],
+                    )
+
+                    const photoErrorMessage = getLocalizedErrorMessage(
+                      photoState.error,
+                    )
+
+                    return (
+                      <article
+                        key={mission.id}
+                        id={`mission-${mission.id}`}
+                        className={`scroll-mt-24 overflow-hidden rounded-2xl border bg-white shadow-sm transition ${
+                          completed
+                            ? 'border-emerald-200 shadow-emerald-100/40'
+                            : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="grid items-start sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                          <MissionPhoto
+                            mission={mission}
+                            completed={completed}
+                          />
+
+                          <div className="flex min-w-0 flex-col p-3 sm:p-4">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="flex min-w-0 items-start gap-2">
+                                <div
+                                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-black ${
+                                    completed
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-sky-100 text-sky-700'
+                                  }`}
+                                >
+                                  {completed ? '✓' : index + 1}
+                                </div>
+
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
+                                    {t('missionNumber', {
+                                      number: String(index + 1).padStart(
+                                        2,
+                                        '0',
+                                      ),
+                                    })}
+                                  </p>
+
+                                  {/* 기관이 작성한 Mission 제목 */}
+                                  <h3 className="mt-0.5 wrap-break-word text-base font-extrabold text-slate-900 sm:text-lg">
+                                    {mission.title}
+                                  </h3>
+                                </div>
+                              </div>
+
+                              <span
+                                className={`rounded-full px-2.5 py-1 text-xs font-bold ${getVerificationModeStyle(
+                                  mission.verificationMode,
+                                )}`}
+                              >
+                                {getVerificationModeLabel(
+                                  mission.verificationMode,
+                                )}
+                              </span>
+                            </div>
+
+                            {/* 기관이 등록한 주소 */}
+                            {mission.address && (
+                              <p className="mt-2 flex gap-1.5 text-xs leading-5 text-slate-500">
+                                <span aria-hidden="true">📍</span>
+
+                                <span>{mission.address}</span>
+                              </p>
+                            )}
+
+                            {/* 기관이 작성한 Mission 설명 */}
+                            <p className="mt-2 whitespace-pre-wrap wrap-break-word text-sm leading-6 text-slate-600">
+                              {mission.description ?? t('noMissionDescription')}
                             </p>
-                          </div>
-                        ) : photoState.hasPhotoImage ? (
-                          <div className="mt-5 flex flex-wrap gap-3">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCompletionPhotoModalMissionId(mission.id)
-                              }
-                              className="rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700"
-                            >
-                              {t('viewPhoto')}
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            {photoState.previewUrl && (
-                              <div className="mt-5">
-                                <CompletionPhotoPreview
-                                  missionTitle={mission.title}
-                                  photoImageUrl={photoState.previewUrl}
-                                />
 
-                                <p className="mt-2 text-xs font-semibold text-sky-600">
-                                  {t('preview')}
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
+                                {t('radius', {
+                                  meters: mission.verificationRadius,
+                                })}
+                              </span>
+                            </div>
+
+                            {/* 기관이 작성한 QR 설치 위치 */}
+                            {mission.qrLocationNote && (
+                              <div className="mt-3 rounded-xl bg-violet-50 p-3">
+                                <p className="text-xs font-bold text-violet-500">
+                                  {t('qrLocation')}
+                                </p>
+
+                                <p className="mt-1 wrap-break-word text-sm font-semibold leading-5 text-violet-700">
+                                  {mission.qrLocationNote}
                                 </p>
                               </div>
                             )}
 
-                            {!photoState.previewUrl && (
-                              <div className="mt-5 flex min-h-36 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 bg-white px-6 text-center">
-                                <span className="text-4xl" aria-hidden="true">
-                                  📷
+                            {/* Mission 지도 펼치기 */}
+                            <div className="mt-3">
+                              <button
+                                type="button"
+                                onClick={() => toggleMissionMap(mission.id)}
+                                aria-expanded={mapExpanded}
+                                className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-left text-sm font-bold text-slate-700 transition hover:border-sky-200 hover:bg-sky-50"
+                              >
+                                <span className="flex items-center gap-2">
+                                  <span aria-hidden="true">🗺️</span>
+
+                                  <span>
+                                    {mapExpanded
+                                      ? t('collapseMap')
+                                      : t('showMap')}
+                                  </span>
                                 </span>
 
-                                <p className="mt-3 font-bold text-slate-700">
-                                  {t('leavePhoto')}
+                                <span className="text-slate-400">
+                                  {mapExpanded ? '▲' : '▼'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Mission 위치 지도 */}
+                        {mapExpanded && (
+                          <div className="border-t border-slate-100 bg-slate-50 p-3 sm:p-4">
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="font-bold text-slate-900">
+                                  {t('verifyLocation')}
+                                </p>
+
+                                <p className="mt-1 text-sm text-slate-500">
+                                  {t('mapNotice')}
+                                </p>
+                              </div>
+
+                              <span className="rounded-full bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-700">
+                                {t('allowedRadius', {
+                                  meters: mission.verificationRadius,
+                                })}
+                              </span>
+                            </div>
+
+                            <div className="relative isolate min-w-0">
+                              <MissionLocationMap
+                                latitude={mission.latitude}
+                                longitude={mission.longitude}
+                                radius={mission.verificationRadius}
+                                readOnly
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 인증 오류 */}
+                        {missionErrorMessage && (
+                          <div
+                            role="alert"
+                            className="border-t border-red-100 bg-red-50 px-3 py-3 sm:px-4"
+                          >
+                            <p className="text-sm font-semibold leading-6 text-red-700">
+                              {missionErrorMessage}
+                            </p>
+                          </div>
+                        )}
+
+                        {/* 인증 성공 */}
+                        {missionMessages[mission.id] && (
+                          <div
+                            role="status"
+                            className="border-t border-emerald-100 bg-emerald-50 px-3 py-3 sm:px-4"
+                          >
+                            <p className="text-sm font-semibold leading-6 text-emerald-700">
+                              {t(missionMessages[mission.id], {
+                                meters: missionDistances[mission.id] ?? 0,
+                              })}
+                            </p>
+                          </div>
+                        )}
+
+                        {/* 완료된 Mission */}
+                        {completed ? (
+                          <div className="border-t border-emerald-100 bg-emerald-50/50 p-3 sm:p-4">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-black text-emerald-700">
+                                  ✓ {t('missionCompleted')}
+                                </p>
+
+                                <p className="mt-1 text-sm leading-6 text-slate-600">
+                                  {t('photoNotice')}
+                                </p>
+                              </div>
+
+                              {photoState.hasPhotoImage && (
+                                <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-700">
+                                  {t('photoRegistered')}
+                                </span>
+                              )}
+                            </div>
+
+                            {photoState.loading ? (
+                              <div className="mt-3 rounded-xl bg-white p-3 text-center">
+                                <p className="text-sm font-semibold text-slate-500">
+                                  {t('photoLoading')}
+                                </p>
+                              </div>
+                            ) : photoState.hasPhotoImage ? (
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCompletionPhotoModalMissionId(mission.id)
+                                  }
+                                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-emerald-700"
+                                >
+                                  {t('viewPhoto')}
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                {photoState.previewUrl && (
+                                  <div className="mt-3">
+                                    <CompletionPhotoPreview
+                                      missionTitle={mission.title}
+                                      photoImageUrl={photoState.previewUrl}
+                                    />
+
+                                    <p className="mt-2 text-xs font-semibold text-sky-600">
+                                      {t('preview')}
+                                    </p>
+                                  </div>
+                                )}
+
+                                {!photoState.previewUrl && (
+                                  <div className="mt-3 flex min-h-24 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-3 py-3 text-center">
+                                    <span
+                                      className="text-2xl"
+                                      aria-hidden="true"
+                                    >
+                                      📷
+                                    </span>
+
+                                    <p className="mt-1 text-sm font-bold text-slate-700">
+                                      {t('leavePhoto')}
+                                    </p>
+
+                                    <p className="mt-1 text-xs leading-5 text-slate-500">
+                                      {t('photoLimit')}
+                                    </p>
+                                  </div>
+                                )}
+
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                  {!photoState.selectedFile ? (
+                                    <label className="cursor-pointer rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-emerald-700">
+                                      {t('selectPhoto')}
+
+                                      <input
+                                        type="file"
+                                        accept="image/jpeg,image/png,image/webp"
+                                        className="hidden"
+                                        disabled={photoBusy}
+                                        onChange={(event) =>
+                                          handleCompletionPhotoSelect(
+                                            mission.id,
+                                            event,
+                                          )
+                                        }
+                                      />
+                                    </label>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleCompletionPhotoUpload(
+                                            mission.id,
+                                          )
+                                        }
+                                        disabled={photoBusy}
+                                        className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                                      >
+                                        {photoState.saving
+                                          ? t('savingPhoto')
+                                          : t('uploadPhoto')}
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          cancelCompletionPhotoSelection(
+                                            mission.id,
+                                          )
+                                        }
+                                        disabled={photoBusy}
+                                        className="rounded-xl bg-slate-200 px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-300 disabled:cursor-not-allowed disabled:opacity-50"
+                                      >
+                                        {t('cancelSelection')}
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </>
+                            )}
+
+                            {/* 완료사진 오류 */}
+                            {photoErrorMessage && (
+                              <div
+                                role="alert"
+                                className="mt-3 rounded-xl border border-red-200 bg-red-50 p-4"
+                              >
+                                <p className="text-sm font-semibold text-red-700">
+                                  {photoErrorMessage}
+                                </p>
+                              </div>
+                            )}
+
+                            {photoState.message && (
+                              <div
+                                role="status"
+                                className="mt-3 rounded-xl border border-emerald-200 bg-white p-4"
+                              >
+                                <p className="text-sm font-semibold text-emerald-700">
+                                  {t(photoState.message)}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        ) : currentUser?.role === 'USER' && progress?.joined ? (
+                          /* 미완료 Mission 인증 */
+                          <div className="border-t border-slate-100 bg-slate-50 p-3 sm:p-4">
+                            {/* 위치 인증 */}
+                            {locationAvailable && (
+                              <div>
+                                <p className="font-bold text-slate-800">
+                                  {t('verifyOnSite')}
+                                </p>
+
+                                <p className="mt-1 text-sm leading-6 text-slate-500">
+                                  {t('withinRadius')}
+                                </p>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleLocationVerification(mission)
+                                  }
+                                  disabled={verificationBusy}
+                                  className="mt-3 w-full rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 sm:w-auto"
+                                >
+                                  {verifying ? t('locating') : t('verifyNow')}
+                                </button>
+                              </div>
+                            )}
+
+                            {/* 위치 또는 QR */}
+                            {mission.verificationMode === 'LOCATION_OR_QR' && (
+                              <div
+                                className={`${
+                                  locationAvailable
+                                    ? 'mt-3 border-t border-slate-200 pt-3'
+                                    : ''
+                                }`}
+                              >
+                                <p className="text-sm font-bold text-amber-700">
+                                  {t('qrAlternative')}
                                 </p>
 
                                 <p className="mt-1 text-xs leading-5 text-slate-500">
-                                  {t('photoLimit')}
+                                  {t('qrInstructions')}
                                 </p>
+
+                                {mission.qrActive && mission.qrAvailable ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openQrScanner(mission)}
+                                    disabled={verificationBusy}
+                                    className="mt-3 w-full rounded-xl bg-amber-500 px-4 py-2 text-sm font-bold text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                                  >
+                                    {t('scanQr')}
+                                  </button>
+                                ) : (
+                                  <p className="mt-3 text-xs font-semibold text-slate-400">
+                                    {t('qrUnavailable')}
+                                  </p>
+                                )}
                               </div>
                             )}
 
-                            <div className="mt-5 flex flex-wrap gap-3">
-                              {!photoState.selectedFile ? (
-                                <label className="cursor-pointer rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700">
-                                  {t('selectPhoto')}
+                            {/* 위치 + QR */}
+                            {mission.verificationMode === 'LOCATION_AND_QR' && (
+                              <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+                                <p className="font-bold text-violet-700">
+                                  {t('bothTitle')}
+                                </p>
 
-                                  <input
-                                    type="file"
-                                    accept="image/jpeg,image/png,image/webp"
-                                    className="hidden"
-                                    disabled={photoBusy}
-                                    onChange={(event) =>
-                                      handleCompletionPhotoSelect(
-                                        mission.id,
-                                        event,
-                                      )
-                                    }
-                                  />
-                                </label>
-                              ) : (
-                                <>
+                                <p className="mt-2 text-sm leading-6 text-violet-700">
+                                  {t('bothInstructions')}
+                                </p>
+
+                                {mission.qrActive && mission.qrAvailable ? (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      void handleCompletionPhotoUpload(
-                                        mission.id,
-                                      )
-                                    }
-                                    disabled={photoBusy}
-                                    className="rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                                    onClick={() => openQrScanner(mission)}
+                                    disabled={verificationBusy}
+                                    className="mt-3 w-full rounded-xl bg-violet-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                                   >
-                                    {photoState.saving
-                                      ? t('savingPhoto')
-                                      : t('uploadPhoto')}
+                                    {t('scanQr')}
                                   </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      cancelCompletionPhotoSelection(mission.id)
-                                    }
-                                    disabled={photoBusy}
-                                    className="rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-300 disabled:cursor-not-allowed disabled:opacity-50"
-                                  >
-                                    {t('cancelSelection')}
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </>
-                        )}
-
-                        {/* 완료사진 오류 */}
-                        {photoErrorMessage && (
-                          <div
-                            role="alert"
-                            className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4"
-                          >
-                            <p className="text-sm font-semibold text-red-700">
-                              {photoErrorMessage}
-                            </p>
-                          </div>
-                        )}
-
-                        {photoState.message && (
-                          <div
-                            role="status"
-                            className="mt-4 rounded-xl border border-emerald-200 bg-white p-4"
-                          >
-                            <p className="text-sm font-semibold text-emerald-700">
-                              {t(photoState.message)}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    ) : currentUser?.role === 'USER' && progress?.joined ? (
-                      /* 미완료 Mission 인증 */
-                      <div className="border-t border-slate-100 bg-slate-50 p-5 sm:p-7">
-                        {/* 위치 인증 */}
-                        {locationAvailable && (
-                          <div>
-                            <p className="font-bold text-slate-800">
-                              {t('verifyOnSite')}
-                            </p>
-
-                            <p className="mt-1 text-sm leading-6 text-slate-500">
-                              {t('withinRadius')}
-                            </p>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleLocationVerification(mission)
-                              }
-                              disabled={verificationBusy}
-                              className="mt-4 w-full rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 sm:w-auto"
-                            >
-                              {verifying ? t('locating') : t('verifyNow')}
-                            </button>
-                          </div>
-                        )}
-
-                        {/* 위치 또는 QR */}
-                        {mission.verificationMode === 'LOCATION_OR_QR' && (
-                          <div
-                            className={`${
-                              locationAvailable
-                                ? 'mt-5 border-t border-slate-200 pt-5'
-                                : ''
-                            }`}
-                          >
-                            <p className="text-sm font-bold text-amber-700">
-                              {t('qrAlternative')}
-                            </p>
-
-                            <p className="mt-1 text-xs leading-5 text-slate-500">
-                              {t('qrInstructions')}
-                            </p>
-
-                            {mission.qrActive && mission.qrAvailable ? (
-                              <button
-                                type="button"
-                                onClick={() => openQrScanner(mission)}
-                                disabled={verificationBusy}
-                                className="mt-4 w-full rounded-xl bg-amber-500 px-5 py-3 text-sm font-bold text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-                              >
-                                {t('scanQr')}
-                              </button>
-                            ) : (
-                              <p className="mt-3 text-xs font-semibold text-slate-400">
-                                {t('qrUnavailable')}
-                              </p>
+                                ) : (
+                                  <p className="mt-3 text-xs font-semibold text-violet-400">
+                                    {t('qrUnavailable')}
+                                  </p>
+                                )}
+                              </div>
                             )}
                           </div>
-                        )}
-
-                        {/* 위치 + QR */}
-                        {mission.verificationMode === 'LOCATION_AND_QR' && (
-                          <div className="rounded-2xl border border-violet-200 bg-violet-50 p-4">
-                            <p className="font-bold text-violet-700">
-                              {t('bothTitle')}
+                        ) : currentUser?.role === 'USER' ? (
+                          <div className="border-t border-slate-100 bg-slate-50 p-3 sm:p-4">
+                            <p className="text-sm font-semibold text-slate-600">
+                              {t('joinNotice')}
                             </p>
-
-                            <p className="mt-2 text-sm leading-6 text-violet-700">
-                              {t('bothInstructions')}
-                            </p>
-
-                            {mission.qrActive && mission.qrAvailable ? (
-                              <button
-                                type="button"
-                                onClick={() => openQrScanner(mission)}
-                                disabled={verificationBusy}
-                                className="mt-4 w-full rounded-xl bg-violet-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-                              >
-                                {t('scanQr')}
-                              </button>
-                            ) : (
-                              <p className="mt-3 text-xs font-semibold text-violet-400">
-                                {t('qrUnavailable')}
-                              </p>
-                            )}
                           </div>
-                        )}
-                      </div>
-                    ) : currentUser?.role === 'USER' ? (
-                      <div className="border-t border-slate-100 bg-slate-50 p-5 sm:p-7">
-                        <p className="text-sm font-semibold text-slate-600">
-                          {t('joinNotice')}
-                        </p>
-                      </div>
-                    ) : null}
-                  </article>
-                )
-              })}
-            </div>
-          )}
-        </section>
+                        ) : null}
+                      </article>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
       </div>
 
       {/* Mission 완료사진 관리 모달 */}
