@@ -4,11 +4,22 @@ import Link from 'next/link'
 import QRCode from 'qrcode'
 import { useParams, useRouter } from 'next/navigation'
 import { useCallback, useEffect, useState } from 'react'
+import { useTranslations, useLocale, useFormatter } from 'next-intl'
+
 import { API_BASE_URL } from '../../../lib/api'
 
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  translateApiError,
+} from '../../../lib/api-error'
+
 type VerificationMode = 'LOCATION_ONLY' | 'LOCATION_AND_QR' | 'LOCATION_OR_QR'
+
 type MissionStatus = 'ACTIVE' | 'INACTIVE'
+
 type ChallengeStatus = 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ENDED' | 'ARCHIVED'
+
 type ChallengeDisplayStatus =
   | 'DRAFT'
   | 'UPCOMING'
@@ -63,22 +74,90 @@ type QrModalState = {
   missionStatus: MissionStatus
 }
 
-function responseMessage(data: unknown, fallback: string) {
-  if (typeof data === 'object' && data !== null && 'message' in data) {
-    const message = (data as { message?: string | string[] }).message
+/*
+ * 번역 키, 동적 데이터 및 Backend 오류 응답 저장
+ *
+ * 성공 메시지:
+ * key + values
+ *
+ * Backend 오류 메시지:
+ * key + apiData
+ */
+type LocalizedNotice = {
+  key: string
+  values?: Record<string, string | number>
+  apiData?: unknown
+}
 
-    if (Array.isArray(message)) return message.join(', ')
-    if (typeof message === 'string') return message
+/*
+ * 다국어 콘텐츠 관리 버튼 문구
+ */
+const TRANSLATION_MANAGEMENT_LABELS: Record<string, string> = {
+  ko: '다국어 콘텐츠 관리',
+  en: 'Multilingual Content',
+  ja: '多言語コンテンツ管理',
+  'zh-CN': '多语言内容管理',
+}
+
+/*
+ * 공통 오류 객체
+ *
+ * 기존 번역 키뿐 아니라 Backend 오류 응답도
+ * 함께 보존할 수 있도록 확장한다.
+ */
+class LocalizedError extends Error {
+  readonly translationKey: string
+  readonly apiData?: unknown
+
+  constructor(key: string, apiData?: unknown) {
+    super(key)
+
+    this.name = 'LocalizedError'
+    this.translationKey = key
+    this.apiData = apiData
+  }
+}
+
+/*
+ * Backend API 오류를 공통 오류 객체로 변환한다.
+ *
+ * 예상된 API 실패는 console.warn으로 기록한다.
+ */
+function responseError(data: unknown, fallback: string, statusCode?: number) {
+  console.warn('Institution API error:', {
+    statusCode,
+    code: getApiErrorCode(data),
+    message: getApiErrorMessage(data),
+  })
+
+  return new LocalizedError(fallback, data)
+}
+
+/*
+ * 발생한 오류를 화면에 표시할 상태로 변환한다.
+ */
+function getErrorNotice(error: unknown, fallback: string): LocalizedNotice {
+  if (error instanceof LocalizedError) {
+    return {
+      key: error.translationKey,
+      apiData: error.apiData,
+    }
   }
 
-  return fallback
+  console.error('Institution operation error:', error)
+
+  return {
+    key: fallback,
+  }
 }
 
 function getDisplayStatus(
   challenge: Challenge,
   nowValue: number,
 ): ChallengeDisplayStatus {
-  if (challenge.status !== 'ACTIVE') return challenge.status
+  if (challenge.status !== 'ACTIVE') {
+    return challenge.status
+  }
 
   const now = new Date(nowValue)
 
@@ -91,20 +170,6 @@ function getDisplayStatus(
   }
 
   return 'OPEN'
-}
-
-function statusLabel(status: ChallengeDisplayStatus) {
-  const labels: Record<ChallengeDisplayStatus, string> = {
-    DRAFT: '준비 중',
-    UPCOMING: '운영 예정',
-    OPEN: '운영 중',
-    EXPIRED: '운영시간 종료',
-    PAUSED: '운영 중단',
-    ENDED: '최종 종료',
-    ARCHIVED: '보관',
-  }
-
-  return labels[status]
 }
 
 function statusStyle(status: ChallengeDisplayStatus) {
@@ -121,16 +186,6 @@ function statusStyle(status: ChallengeDisplayStatus) {
   return styles[status]
 }
 
-function verificationLabel(mode: VerificationMode) {
-  const labels: Record<VerificationMode, string> = {
-    LOCATION_ONLY: '위치 인증만',
-    LOCATION_AND_QR: '위치 + QR 둘 다',
-    LOCATION_OR_QR: '위치 또는 QR',
-  }
-
-  return labels[mode]
-}
-
 function verificationStyle(mode: VerificationMode) {
   const styles: Record<VerificationMode, string> = {
     LOCATION_ONLY: 'bg-sky-100 text-sky-700',
@@ -141,8 +196,32 @@ function verificationStyle(mode: VerificationMode) {
   return styles[mode]
 }
 
-function formatDateTime(value: string | null) {
-  return value ? new Date(value).toLocaleString('ko-KR') : '미설정'
+/*
+ * 다국어 콘텐츠 관리 지구본 아이콘
+ *
+ * 별도의 아이콘 라이브러리 설치 없이
+ * SVG를 사용한다.
+ */
+function GlobeIcon() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-5 w-5 shrink-0"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" />
+
+      <path d="M2 12h20" />
+
+      <ellipse cx="12" cy="12" rx="4.5" ry="10" />
+    </svg>
+  )
 }
 
 /*
@@ -152,6 +231,8 @@ function formatDateTime(value: string | null) {
  * 내부 Storage Key는 화면에 노출하지 않는다.
  */
 function MissionPhoto({ mission }: { mission: Mission }) {
+  const t = useTranslations('InstitutionChallengeDetail')
+
   const [imageError, setImageError] = useState(false)
 
   useEffect(() => {
@@ -166,7 +247,9 @@ function MissionPhoto({ mission }: { mission: Mission }) {
       {canDisplay ? (
         <img
           src={mission.photoImageUrl!}
-          alt={`${mission.title} 관광지 대표사진`}
+          alt={t('photo.alt', {
+            name: mission.title,
+          })}
           className="h-52 w-full bg-slate-100 object-cover sm:h-60"
           onError={() => setImageError(true)}
         />
@@ -177,22 +260,20 @@ function MissionPhoto({ mission }: { mission: Mission }) {
           </span>
 
           <p className="mt-3 text-sm font-bold text-slate-600">
-            {!mission.hasPhotoImage
-              ? '등록된 관광지 대표사진이 없습니다.'
-              : '관광지 대표사진을 불러올 수 없습니다.'}
+            {!mission.hasPhotoImage ? t('photo.missing') : t('photo.failed')}
           </p>
 
           <p className="mt-1 text-xs leading-5 text-slate-400">
             {!mission.hasPhotoImage
-              ? 'Mission 수정 화면에서 대표사진을 등록할 수 있습니다.'
-              : '사진 URL이 만료되었거나 일시적으로 불러오지 못했습니다.'}
+              ? t('photo.missingDescription')
+              : t('photo.failedDescription')}
           </p>
         </div>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-3">
         <span className="text-xs font-bold text-slate-500">
-          관광지 대표사진
+          {t('photo.title')}
         </span>
 
         <span
@@ -205,10 +286,10 @@ function MissionPhoto({ mission }: { mission: Mission }) {
           }`}
         >
           {!mission.hasPhotoImage
-            ? '미등록'
+            ? t('photo.unregistered')
             : canDisplay
-              ? '등록 완료'
-              : '조회 불가'}
+              ? t('photo.registered')
+              : t('photo.unavailable')}
         </span>
       </div>
     </div>
@@ -216,21 +297,46 @@ function MissionPhoto({ mission }: { mission: Mission }) {
 }
 
 export default function InstitutionChallengeDetailPage() {
+  const t = useTranslations('InstitutionChallengeDetail')
+
+  const challengesT = useTranslations('InstitutionChallenges')
+
+  const newChallengeT = useTranslations('NewChallenge')
+
+  const apiErrorT = useTranslations('ApiErrors')
+
+  const locale = useLocale()
+  const format = useFormatter()
   const router = useRouter()
   const params = useParams()
+
+  /*
+   * 현재 선택된 UI 언어에 맞춰
+   * 다국어 콘텐츠 관리 버튼 문구를 표시한다.
+   */
+  const translationManagementLabel =
+    TRANSLATION_MANAGEMENT_LABELS[locale] ?? TRANSLATION_MANAGEMENT_LABELS.ko
 
   const challengeId = Array.isArray(params.id) ? params.id[0] : params.id
 
   const [challenge, setChallenge] = useState<Challenge | null>(null)
+
   const [missions, setMissions] = useState<Mission[]>([])
+
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+
+  const [error, setError] = useState<LocalizedNotice | null>(null)
 
   const [currentTime, setCurrentTime] = useState(Date.now())
 
   const [operationLoading, setOperationLoading] = useState('')
-  const [operationMessage, setOperationMessage] = useState('')
-  const [operationError, setOperationError] = useState('')
+
+  const [operationMessage, setOperationMessage] =
+    useState<LocalizedNotice | null>(null)
+
+  const [operationError, setOperationError] = useState<LocalizedNotice | null>(
+    null,
+  )
 
   const [missionStatusActionId, setMissionStatusActionId] = useState<
     number | null
@@ -240,8 +346,11 @@ export default function InstitutionChallengeDetailPage() {
     number | null
   >(null)
 
-  const [missionMessage, setMissionMessage] = useState('')
-  const [missionError, setMissionError] = useState('')
+  const [missionMessage, setMissionMessage] = useState<LocalizedNotice | null>(
+    null,
+  )
+
+  const [missionError, setMissionError] = useState<LocalizedNotice | null>(null)
 
   const [qrModal, setQrModal] = useState<QrModalState | null>(null)
 
@@ -253,12 +362,80 @@ export default function InstitutionChallengeDetailPage() {
     null,
   )
 
-  const [qrMessage, setQrMessage] = useState('')
-  const [qrError, setQrError] = useState('')
+  const [qrMessage, setQrMessage] = useState<LocalizedNotice | null>(null)
 
+  const [qrError, setQrError] = useState<LocalizedNotice | null>(null)
+
+  /*
+   * Mission 수정 및 삭제는
+   * DRAFT 또는 PAUSED에서만 가능하다.
+   */
   const canManageMissions =
     challenge?.status === 'DRAFT' || challenge?.status === 'PAUSED'
 
+  /*
+   * Challenge 운영 변경, Mission 관리,
+   * QR 관리 작업의 중복 실행 방지
+   *
+   * 하나의 관리 요청을 처리하는 동안
+   * 다른 관리 요청을 시작하지 않는다.
+   */
+  const managementBusy =
+    Boolean(operationLoading) ||
+    missionStatusActionId !== null ||
+    missionDeleteActionId !== null ||
+    qrLoadingMissionId !== null ||
+    qrActionMissionId !== null
+
+  /*
+   * 기존 성공 메시지와 Backend 상세 오류를
+   * 현재 선택한 언어로 표시한다.
+   *
+   * 등록된 오류 코드가 존재하는 경우:
+   * ApiErrors 번역 사용
+   *
+   * 오류 코드가 없거나 등록되지 않은 경우:
+   * 기존 InstitutionChallengeDetail 번역 사용
+   */
+  function renderNotice(notice: LocalizedNotice) {
+    const fallback = t(notice.key, notice.values ?? {})
+
+    if (notice.apiData === undefined) {
+      return fallback
+    }
+
+    return translateApiError(notice.apiData, apiErrorT, fallback)
+  }
+
+  function statusLabel(status: ChallengeDisplayStatus) {
+    return t(`statuses.${status}`)
+  }
+
+  function verificationLabel(mode: VerificationMode) {
+    return t(`verification.${mode}`)
+  }
+
+  /*
+   * 기존 브라우저 기준 시간대를 유지하면서
+   * 날짜 표시 형식만 현재 언어에 맞게 변경한다.
+   */
+  function formatDateTime(value: string | null) {
+    if (!value) {
+      return challengesT('list.dateNotSet')
+    }
+
+    const date = new Date(value)
+
+    if (Number.isNaN(date.getTime())) {
+      return challengesT('list.dateNotSet')
+    }
+
+    return date.toLocaleString(locale)
+  }
+
+  /*
+   * 운영시간에 따른 표시 상태 갱신
+   */
   useEffect(() => {
     const timer = window.setInterval(() => {
       setCurrentTime(Date.now())
@@ -270,6 +447,7 @@ export default function InstitutionChallengeDetailPage() {
   const handleUnauthorized = useCallback(() => {
     sessionStorage.removeItem('accessToken')
     sessionStorage.removeItem('user')
+
     router.replace('/login')
   }, [router])
 
@@ -278,6 +456,7 @@ export default function InstitutionChallengeDetailPage() {
 
     if (!token) {
       router.replace('/login')
+
       return null
     }
 
@@ -287,73 +466,101 @@ export default function InstitutionChallengeDetailPage() {
   /*
    * 기관 소유 Challenge와 Mission 조회
    */
-  const loadChallenge = useCallback(async () => {
-    const token = getAccessToken()
+  const loadChallenge = useCallback(
+    async (signal: AbortSignal) => {
+      const token = getAccessToken()
 
-    if (!token) return
-
-    if (!challengeId) {
-      setError('Challenge 정보를 확인할 수 없습니다.')
-      setLoading(false)
-      return
-    }
-
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/challenges/institution/${challengeId}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-          cache: 'no-store',
-        },
-      )
-
-      if (response.status === 401) {
-        handleUnauthorized()
+      if (!token) {
         return
       }
 
-      const data = await response.json().catch(() => null)
+      setLoading(true)
+      setError(null)
 
-      if (!response.ok) {
-        throw new Error(
-          responseMessage(data, 'Challenge 정보를 불러오지 못했습니다.'),
-        )
+      if (!challengeId) {
+        setError({
+          key: 'errors.invalidChallenge',
+        })
+
+        setLoading(false)
+
+        return
       }
 
-      setChallenge(data.challenge)
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/challenges/institution/${challengeId}?locale=${encodeURIComponent(locale)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
 
-      setMissions(
-        Array.isArray(data.missions)
-          ? data.missions.map((mission: Mission) => ({
-              ...mission,
-              hasPhotoImage: Boolean(mission.hasPhotoImage),
-              photoImageUrl: mission.photoImageUrl ?? null,
-            }))
-          : [],
-      )
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Challenge 정보를 불러오는 중 오류가 발생했습니다.',
-      )
-    } finally {
-      setLoading(false)
-    }
-  }, [challengeId, getAccessToken, handleUnauthorized])
+            cache: 'no-store',
+            signal,
+          },
+        )
+
+        if (signal.aborted) return
+
+        if (response.status === 401) {
+          handleUnauthorized()
+
+          return
+        }
+
+        const data = await response.json().catch(() => null)
+
+        if (signal.aborted) return
+
+        /*
+         * Challenge 미존재, 기관 소유권 검사 실패 등
+         * Backend 상세 오류를 보존한다.
+         */
+        if (!response.ok) {
+          throw responseError(data, 'errors.loadFailed', response.status)
+        }
+
+        if (!data?.challenge) {
+          throw new LocalizedError('errors.loadFailed')
+        }
+
+        setChallenge(data.challenge)
+
+        setMissions(
+          Array.isArray(data.missions)
+            ? data.missions.map((mission: Mission) => ({
+                ...mission,
+
+                hasPhotoImage: Boolean(mission.hasPhotoImage),
+
+                photoImageUrl: mission.photoImageUrl ?? null,
+              }))
+            : [],
+        )
+      } catch (err) {
+        if (!signal.aborted) {
+          setError(getErrorNotice(err, 'errors.loadError'))
+        }
+      } finally {
+        if (!signal.aborted) setLoading(false)
+      }
+    },
+    [challengeId, locale, getAccessToken, handleUnauthorized],
+  )
 
   useEffect(() => {
-    void loadChallenge()
+    const controller = new AbortController()
+    void loadChallenge(controller.signal)
+
+    return () => controller.abort()
   }, [loadChallenge])
 
   /*
    * POST / DELETE 공통 처리
    *
-   * 중요:
-   * QR 조회는 이 함수를 사용하지 않는다.
-   * 조회는 GET으로 별도 수행한다.
+   * QR 조회에는 사용하지 않는다.
+   *
+   * Backend 오류 코드를 공통 오류 객체에 저장한다.
    */
   async function request(
     path: string,
@@ -362,10 +569,13 @@ export default function InstitutionChallengeDetailPage() {
   ) {
     const token = getAccessToken()
 
-    if (!token) return null
+    if (!token) {
+      return null
+    }
 
     const response = await fetch(`${API_BASE_URL}${path}`, {
       method,
+
       headers: {
         Authorization: `Bearer ${token}`,
       },
@@ -373,13 +583,23 @@ export default function InstitutionChallengeDetailPage() {
 
     if (response.status === 401) {
       handleUnauthorized()
+
       return null
     }
 
     const data = await response.json().catch(() => null)
 
     if (!response.ok) {
-      throw new Error(responseMessage(data, fallback))
+      throw responseError(data, fallback, response.status)
+    }
+
+    /*
+     * 정상적인 HTTP 응답이더라도
+     * 예상한 JSON 데이터를 확인할 수 없다면
+     * 성공 메시지를 임의로 표시하지 않는다.
+     */
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new LocalizedError(fallback)
     }
 
     return data
@@ -389,12 +609,17 @@ export default function InstitutionChallengeDetailPage() {
    * Challenge 최초 운영 활성화
    */
   async function handleActivateChallenge() {
-    if (!challenge) return
+    if (!challenge || managementBusy) {
+      return
+    }
 
     if (!missions.some((mission) => mission.status === 'ACTIVE')) {
-      setOperationError(
-        '활성화된 Mission을 하나 이상 준비해야 Challenge 운영을 시작할 수 있습니다.',
-      )
+      setOperationMessage(null)
+
+      setOperationError({
+        key: 'operation.activeMissionRequired',
+      })
+
       return
     }
 
@@ -403,16 +628,18 @@ export default function InstitutionChallengeDetailPage() {
     )
 
     const message = futureStart
-      ? `Challenge 운영 예약을 활성화하시겠습니까?\n\n설정된 운영 시작 일시(${formatDateTime(challenge.startAt)})가 되면 여행자에게 공개됩니다.`
-      : 'Challenge 운영을 시작하시겠습니까?\n\n운영을 시작하면 여행자에게 공개되고 참여 및 인증이 가능해집니다.'
+      ? t('confirm.activateScheduled', {
+          date: formatDateTime(challenge.startAt),
+        })
+      : t('confirm.activate')
 
-    if (!window.confirm(message)) return
+    if (!window.confirm(message)) {
+      return
+    }
 
     await executeChallengeOperation(
       'activate',
-      futureStart
-        ? 'Challenge 운영 예약이 활성화되었습니다.'
-        : 'Challenge 운영이 시작되었습니다.',
+      futureStart ? 'messages.scheduled' : 'messages.activated',
     )
   }
 
@@ -420,66 +647,63 @@ export default function InstitutionChallengeDetailPage() {
    * Challenge 운영 중단
    */
   async function handlePauseChallenge() {
-    const confirmed = window.confirm(
-      'Challenge 운영을 일시 중단하시겠습니까?\n\n운영 중단 동안 여행자는 Challenge에 참여하거나 Mission 인증을 할 수 없습니다.\n\n기관은 정보를 수정한 뒤 다시 운영할 수 있습니다.',
-    )
+    if (!challenge || managementBusy) {
+      return
+    }
 
-    if (!confirmed) return
+    const confirmed = window.confirm(t('confirm.pause'))
 
-    await executeChallengeOperation(
-      'pause',
-      'Challenge 운영이 일시 중단되었습니다.',
-    )
+    if (!confirmed) {
+      return
+    }
+
+    await executeChallengeOperation('pause', 'messages.paused')
   }
 
   /*
    * Challenge 운영 재개
    */
   async function handleResumeChallenge() {
-    if (!challenge) return
+    if (!challenge || managementBusy) {
+      return
+    }
 
     if (!missions.some((mission) => mission.status === 'ACTIVE')) {
-      setOperationError(
-        '활성화된 Mission을 하나 이상 준비해야 Challenge 운영을 재개할 수 있습니다.',
-      )
+      setOperationMessage(null)
+
+      setOperationError({
+        key: 'operation.resumeMissionRequired',
+      })
+
       return
     }
 
-    if (
-      !window.confirm(
-        'Challenge 운영을 다시 시작하시겠습니까?\n\n운영을 재개하면 여행자에게 다시 공개됩니다.',
-      )
-    ) {
+    if (!window.confirm(t('confirm.resume'))) {
       return
     }
 
-    await executeChallengeOperation(
-      'resume',
-      'Challenge 운영이 다시 시작되었습니다.',
-    )
+    await executeChallengeOperation('resume', 'messages.resumed')
   }
 
   /*
    * Challenge 최종 종료
+   *
+   * 기존 이중 확인 절차 유지
    */
   async function handleEndChallenge() {
-    if (
-      !window.confirm(
-        'Challenge를 최종 종료하시겠습니까?\n\n최종 종료 후에는 다시 운영할 수 없습니다.\n기존 참여 및 완료 기록은 보존됩니다.',
-      )
-    ) {
+    if (!challenge || managementBusy) {
       return
     }
 
-    if (
-      !window.confirm(
-        '마지막 확인입니다.\n\n일시 중단이 아니라 Challenge를 최종 종료하시겠습니까?',
-      )
-    ) {
+    if (!window.confirm(t('confirm.end'))) {
       return
     }
 
-    await executeChallengeOperation('end', 'Challenge가 최종 종료되었습니다.')
+    if (!window.confirm(t('confirm.endFinal'))) {
+      return
+    }
+
+    await executeChallengeOperation('end', 'messages.ended')
   }
 
   /*
@@ -487,34 +711,51 @@ export default function InstitutionChallengeDetailPage() {
    */
   async function executeChallengeOperation(
     action: 'activate' | 'pause' | 'resume' | 'end',
-    fallback: string,
+    successKey: string,
   ) {
-    if (!challenge) return
+    if (!challenge || managementBusy) {
+      return
+    }
 
     setOperationLoading(action)
-    setOperationMessage('')
-    setOperationError('')
+    setOperationMessage(null)
+    setOperationError(null)
 
     try {
       const data = await request(
         `/challenges/${challenge.id}/${action}`,
         'POST',
-        'Challenge 운영 상태 변경에 실패했습니다.',
+        'errors.operationFailed',
       )
 
-      if (!data) return
-
-      if (data.challenge) {
-        setChallenge(data.challenge)
+      if (!data) {
+        return
       }
 
-      setOperationMessage(responseMessage(data, fallback))
-    } catch (err) {
-      setOperationError(
-        err instanceof Error
-          ? err.message
-          : 'Challenge 운영 상태 변경 중 오류가 발생했습니다.',
+      if (!data.challenge) {
+        throw new LocalizedError('errors.operationFailed')
+      }
+
+      // 운영 상태 응답의 한국어 원본으로 현재 번역을 덮어쓰지 않는다.
+      setChallenge((current) =>
+        current && current.id === data.challenge.id
+          ? {
+              ...current,
+              ...data.challenge,
+              title: current.title,
+              description: current.description,
+              region: current.region,
+            }
+          : current,
       )
+
+      setCurrentTime(Date.now())
+
+      setOperationMessage({
+        key: successKey,
+      })
+    } catch (err) {
+      setOperationError(getErrorNotice(err, 'errors.operationError'))
     } finally {
       setOperationLoading('')
     }
@@ -522,51 +763,54 @@ export default function InstitutionChallengeDetailPage() {
 
   /*
    * Challenge 삭제
+   *
+   * DRAFT 상태만 삭제 가능하다.
    */
   async function handleDeleteChallenge() {
-    if (!challenge) return
+    if (!challenge || managementBusy) {
+      return
+    }
 
     if (challenge.status !== 'DRAFT') {
-      setOperationError('운영 전 DRAFT Challenge만 삭제할 수 있습니다.')
+      setOperationMessage(null)
+
+      setOperationError({
+        key: 'errors.draftOnly',
+      })
+
       return
     }
 
     if (
       !window.confirm(
-        `정말 이 Challenge를 삭제하시겠습니까?\n\n"${challenge.title}"\n\n등록된 Mission도 함께 삭제되며 복구할 수 없습니다.`,
+        t('confirm.deleteChallenge', {
+          name: challenge.title,
+        }),
       )
     ) {
       return
     }
 
-    if (
-      !window.confirm(
-        '마지막 확인입니다.\n\nChallenge를 완전히 삭제하시겠습니까?',
-      )
-    ) {
+    if (!window.confirm(t('confirm.deleteChallengeFinal'))) {
       return
     }
 
     setOperationLoading('delete')
-    setOperationMessage('')
-    setOperationError('')
+    setOperationMessage(null)
+    setOperationError(null)
 
     try {
       const data = await request(
         `/challenges/${challenge.id}`,
         'DELETE',
-        'Challenge 삭제에 실패했습니다.',
+        'errors.deleteChallengeFailed',
       )
 
       if (data) {
         router.replace('/institution/challenges')
       }
     } catch (err) {
-      setOperationError(
-        err instanceof Error
-          ? err.message
-          : 'Challenge 삭제 중 오류가 발생했습니다.',
-      )
+      setOperationError(getErrorNotice(err, 'errors.deleteChallengeError'))
     } finally {
       setOperationLoading('')
     }
@@ -576,10 +820,17 @@ export default function InstitutionChallengeDetailPage() {
    * Mission 활성화 / 비활성화
    */
   async function handleToggleMissionStatus(mission: Mission) {
+    if (managementBusy) {
+      return
+    }
+
     if (!canManageMissions) {
-      setMissionError(
-        'Mission 상태를 변경하려면 Challenge를 DRAFT 또는 PAUSED 상태로 전환해주세요.',
-      )
+      setMissionMessage(null)
+
+      setMissionError({
+        key: 'errors.missionStatusLocked',
+      })
+
       return
     }
 
@@ -587,15 +838,21 @@ export default function InstitutionChallengeDetailPage() {
 
     const confirmed = window.confirm(
       nextActive
-        ? `Mission을 다시 활성화하시겠습니까?\n\n"${mission.title}"\n\n현재 Challenge 완료 조건에 다시 포함됩니다.`
-        : `Mission을 비활성화하시겠습니까?\n\n"${mission.title}"\n\n기존 완료 기록과 QR 정보는 보존됩니다.`,
+        ? t('confirm.activateMission', {
+            name: mission.title,
+          })
+        : t('confirm.deactivateMission', {
+            name: mission.title,
+          }),
     )
 
-    if (!confirmed) return
+    if (!confirmed) {
+      return
+    }
 
     setMissionStatusActionId(mission.id)
-    setMissionMessage('')
-    setMissionError('')
+    setMissionMessage(null)
+    setMissionError(null)
 
     try {
       const action = nextActive ? 'activate' : 'deactivate'
@@ -603,10 +860,12 @@ export default function InstitutionChallengeDetailPage() {
       const data = await request(
         `/missions/${mission.id}/${action}`,
         'POST',
-        'Mission 상태 변경에 실패했습니다.',
+        'errors.missionStatusFailed',
       )
 
-      if (!data) return
+      if (!data) {
+        return
+      }
 
       const nextStatus: MissionStatus =
         data.mission?.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE'
@@ -631,20 +890,13 @@ export default function InstitutionChallengeDetailPage() {
           : current,
       )
 
-      setMissionMessage(
-        responseMessage(
-          data,
-          nextActive
-            ? 'Mission이 다시 활성화되었습니다.'
-            : 'Mission이 비활성화되었습니다. 기존 완료 기록은 보존됩니다.',
-        ),
-      )
+      setMissionMessage({
+        key: nextActive
+          ? 'messages.missionActivated'
+          : 'messages.missionDeactivated',
+      })
     } catch (err) {
-      setMissionError(
-        err instanceof Error
-          ? err.message
-          : 'Mission 상태 변경 중 오류가 발생했습니다.',
-      )
+      setMissionError(getErrorNotice(err, 'errors.missionStatusError'))
     } finally {
       setMissionStatusActionId(null)
     }
@@ -656,50 +908,64 @@ export default function InstitutionChallengeDetailPage() {
    * 완료 기록이 있으면 삭제 불가
    */
   async function handleDeleteMission(mission: Mission) {
+    if (managementBusy) {
+      return
+    }
+
     if (!canManageMissions) {
-      setMissionError(
-        'Mission을 삭제하려면 Challenge를 DRAFT 또는 PAUSED 상태로 전환해주세요.',
-      )
+      setMissionMessage(null)
+
+      setMissionError({
+        key: 'errors.missionDeleteLocked',
+      })
+
       return
     }
 
     if (mission.hasCompletion) {
-      setMissionError(
-        `이 Mission에는 ${mission.completionCount}건의 완료 기록이 있어 삭제할 수 없습니다. Mission 비활성화를 사용해주세요.`,
-      )
+      setMissionMessage(null)
+
+      setMissionError({
+        key: 'errors.missionHasCompletion',
+
+        values: {
+          count: mission.completionCount,
+        },
+      })
+
       return
     }
 
     if (
       !window.confirm(
-        `Mission을 삭제하시겠습니까?\n\n"${mission.title}"\n\nMission과 QR 정보가 영구 삭제됩니다.`,
+        t('confirm.deleteMission', {
+          name: mission.title,
+        }),
       )
     ) {
       return
     }
 
-    if (
-      !window.confirm(
-        '마지막 확인입니다.\n\n이 Mission을 완전히 삭제하시겠습니까?',
-      )
-    ) {
+    if (!window.confirm(t('confirm.deleteMissionFinal'))) {
       return
     }
 
     setMissionDeleteActionId(mission.id)
-    setMissionMessage('')
-    setMissionError('')
-    setQrMessage('')
-    setQrError('')
+    setMissionMessage(null)
+    setMissionError(null)
+    setQrMessage(null)
+    setQrError(null)
 
     try {
       const data = await request(
         `/missions/${mission.id}`,
         'DELETE',
-        'Mission 삭제에 실패했습니다.',
+        'errors.missionDeleteFailed',
       )
 
-      if (!data) return
+      if (!data) {
+        return
+      }
 
       setMissions((current) => current.filter((item) => item.id !== mission.id))
 
@@ -707,13 +973,11 @@ export default function InstitutionChallengeDetailPage() {
         current?.missionId === mission.id ? null : current,
       )
 
-      setMissionMessage(responseMessage(data, 'Mission이 삭제되었습니다.'))
+      setMissionMessage({
+        key: 'messages.missionDeleted',
+      })
     } catch (err) {
-      setMissionError(
-        err instanceof Error
-          ? err.message
-          : 'Mission 삭제 중 오류가 발생했습니다.',
-      )
+      setMissionError(getErrorNotice(err, 'errors.missionDeleteError'))
     } finally {
       setMissionDeleteActionId(null)
     }
@@ -721,13 +985,15 @@ export default function InstitutionChallengeDetailPage() {
 
   /*
    * QR 이미지 생성
+   *
+   * QR 토큰과 URL에는 다국어 처리를 적용하지 않는다.
    */
   async function createQrData(
     qrPath: string | null | undefined,
     qrToken: string | null | undefined,
   ) {
     if (!qrToken) {
-      throw new Error('QR 원본 토큰을 확인할 수 없습니다.')
+      throw new LocalizedError('errors.qrTokenMissing')
     }
 
     const qrUrl = new URL(
@@ -780,43 +1046,48 @@ export default function InstitutionChallengeDetailPage() {
   /*
    * 기존 QR 조회
    *
-   * 수정 사항:
-   * QR 보기에서는 GET 요청만 실행한다.
-   *
-   * POST /missions/:id/qr 요청은
-   * QR 재발급 기능에서만 사용한다.
+   * GET 요청만 실행한다.
+   * QR 보기로 인해 기존 QR을 재발급하지 않는다.
    */
   async function handleViewQr(mission: Mission) {
+    if (managementBusy) {
+      return
+    }
+
     const token = getAccessToken()
 
-    if (!token) return
+    if (!token) {
+      return
+    }
 
     setQrLoadingMissionId(mission.id)
-    setQrMessage('')
-    setQrError('')
+    setQrMessage(null)
+    setQrError(null)
 
     try {
       const response = await fetch(
         `${API_BASE_URL}/missions/${mission.id}/qr`,
         {
           method: 'GET',
+
           headers: {
             Authorization: `Bearer ${token}`,
           },
+
+          cache: 'no-store',
         },
       )
 
       if (response.status === 401) {
         handleUnauthorized()
+
         return
       }
 
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        throw new Error(
-          responseMessage(data, 'Mission QR을 불러오지 못했습니다.'),
-        )
+        throw responseError(data, 'errors.qrLoadFailed', response.status)
       }
 
       const qr = await createQrData(data?.qrPath, data?.qrToken)
@@ -826,16 +1097,14 @@ export default function InstitutionChallengeDetailPage() {
         missionTitle: mission.title,
         qrDataUrl: qr.qrDataUrl,
         qrUrl: qr.qrUrl,
+
         qrActive: Boolean(data?.mission?.qrActive),
+
         missionStatus:
           data?.mission?.status === 'INACTIVE' ? 'INACTIVE' : mission.status,
       })
     } catch (err) {
-      setQrError(
-        err instanceof Error
-          ? err.message
-          : 'Mission QR 조회 중 오류가 발생했습니다.',
-      )
+      setQrError(getErrorNotice(err, 'errors.qrLoadError'))
     } finally {
       setQrLoadingMissionId(null)
     }
@@ -845,15 +1114,27 @@ export default function InstitutionChallengeDetailPage() {
    * QR 활성화 / 비활성화
    */
   async function handleToggleQr(mission: Mission) {
+    if (managementBusy) {
+      return
+    }
+
     if (!canManageMissions) {
-      setQrError(
-        'QR 상태를 변경하려면 Challenge를 DRAFT 또는 PAUSED 상태로 전환해주세요.',
-      )
+      setQrMessage(null)
+
+      setQrError({
+        key: 'errors.qrStatusLocked',
+      })
+
       return
     }
 
     if (!mission.qrAvailable) {
-      setQrError('먼저 Mission QR을 발급해주세요.')
+      setQrMessage(null)
+
+      setQrError({
+        key: 'errors.qrNotIssued',
+      })
+
       return
     }
 
@@ -862,16 +1143,20 @@ export default function InstitutionChallengeDetailPage() {
     if (
       !window.confirm(
         nextActive
-          ? `Mission QR을 다시 활성화하시겠습니까?\n\n"${mission.title}"`
-          : `Mission QR을 비활성화하시겠습니까?\n\n"${mission.title}"\n\nQR 정보는 삭제되지 않습니다.`,
+          ? t('confirm.activateQr', {
+              name: mission.title,
+            })
+          : t('confirm.deactivateQr', {
+              name: mission.title,
+            }),
       )
     ) {
       return
     }
 
     setQrActionMissionId(mission.id)
-    setQrMessage('')
-    setQrError('')
+    setQrMessage(null)
+    setQrError(null)
 
     try {
       const action = nextActive ? 'activate' : 'deactivate'
@@ -879,10 +1164,12 @@ export default function InstitutionChallengeDetailPage() {
       const data = await request(
         `/missions/${mission.id}/qr/${action}`,
         'POST',
-        'Mission QR 상태 변경에 실패했습니다.',
+        'errors.qrStatusFailed',
       )
 
-      if (!data) return
+      if (!data) {
+        return
+      }
 
       const active = Boolean(data.mission?.qrActive)
 
@@ -892,13 +1179,11 @@ export default function InstitutionChallengeDetailPage() {
         Boolean(data.mission?.qrAvailable ?? mission.qrAvailable),
       )
 
-      setQrMessage(responseMessage(data, 'Mission QR 상태가 변경되었습니다.'))
+      setQrMessage({
+        key: 'messages.qrChanged',
+      })
     } catch (err) {
-      setQrError(
-        err instanceof Error
-          ? err.message
-          : 'Mission QR 상태 변경 중 오류가 발생했습니다.',
-      )
+      setQrError(getErrorNotice(err, 'errors.qrStatusError'))
     } finally {
       setQrActionMissionId(null)
     }
@@ -907,102 +1192,144 @@ export default function InstitutionChallengeDetailPage() {
   /*
    * QR 재발급
    *
-   * 이 기능에서만 QR 재발급 POST 요청을 보낸다.
+   * 기존 이중 확인 유지
+   * 이 기능에서만 재발급 POST 요청 실행
    */
   async function handleReissueQr(mission: Mission) {
+    if (managementBusy) {
+      return
+    }
+
     if (!canManageMissions) {
-      setQrError(
-        'QR을 재발급하려면 Challenge를 DRAFT 또는 PAUSED 상태로 전환해주세요.',
-      )
+      setQrMessage(null)
+
+      setQrError({
+        key: 'errors.qrReissueLocked',
+      })
+
       return
     }
 
     if (
       !window.confirm(
-        `Mission QR을 재발급하시겠습니까?\n\n"${mission.title}"\n\n기존 QR은 즉시 무효화됩니다.`,
+        t('confirm.reissueQr', {
+          name: mission.title,
+        }),
       )
     ) {
       return
     }
 
-    if (
-      !window.confirm(
-        '기존 QR이 즉시 무효화됩니다.\n\n새 QR로 재발급하시겠습니까?',
-      )
-    ) {
+    if (!window.confirm(t('confirm.reissueQrFinal'))) {
       return
     }
 
     setQrActionMissionId(mission.id)
-    setQrMessage('')
-    setQrError('')
+    setQrMessage(null)
+    setQrError(null)
 
     try {
       const data = await request(
         `/missions/${mission.id}/qr`,
         'POST',
-        'Mission QR 재발급에 실패했습니다.',
+        'errors.qrReissueFailed',
       )
 
-      if (!data) return
+      if (!data) {
+        return
+      }
 
-      const qr = await createQrData(data?.qrPath, data?.qrToken)
-
+      /*
+       * Backend에서 QR 재발급이 성공했다면
+       * QR 이미지 생성 전에 상태부터 갱신한다.
+       *
+       * 브라우저에서 QR 이미지 생성에 실패하더라도
+       * 서버에서 재발급된 QR 상태는 유지해야 한다.
+       */
       updateMissionQrState(mission.id, true, true)
 
-      setQrModal({
-        missionId: mission.id,
-        missionTitle: mission.title,
-        qrDataUrl: qr.qrDataUrl,
-        qrUrl: qr.qrUrl,
-        qrActive: true,
-        missionStatus: mission.status,
+      /*
+       * 재발급 이전의 QR 모달은 닫는다.
+       * 이미 폐기된 QR이 남아있지 않도록 한다.
+       */
+      setQrModal((current) =>
+        current?.missionId === mission.id ? null : current,
+      )
+
+      setQrMessage({
+        key: 'messages.qrReissued',
       })
 
-      setQrMessage(responseMessage(data, 'Mission QR이 재발급되었습니다.'))
+      try {
+        const qr = await createQrData(data?.qrPath, data?.qrToken)
+
+        setQrModal({
+          missionId: mission.id,
+          missionTitle: mission.title,
+          qrDataUrl: qr.qrDataUrl,
+          qrUrl: qr.qrUrl,
+          qrActive: true,
+          missionStatus: mission.status,
+        })
+      } catch (err) {
+        /*
+         * QR 재발급 자체는 이미 성공했으므로
+         * 전체 재발급 실패로 처리하지 않는다.
+         *
+         * QR 보기에서 다시 조회할 수 있다.
+         */
+        setQrError(getErrorNotice(err, 'errors.qrLoadError'))
+      }
     } catch (err) {
-      setQrError(
-        err instanceof Error
-          ? err.message
-          : 'Mission QR 재발급 중 오류가 발생했습니다.',
-      )
+      setQrError(getErrorNotice(err, 'errors.qrReissueError'))
     } finally {
       setQrActionMissionId(null)
     }
   }
 
+  /*
+   * Challenge 정보 로딩
+   */
   if (loading) {
     return (
       <main className="flex flex-1 items-center justify-center bg-slate-50 px-6 py-20">
-        <p className="font-semibold text-slate-500">
-          Challenge 정보를 불러오는 중...
+        <p role="status" className="font-semibold text-slate-500">
+          {t('loading')}
         </p>
       </main>
     )
   }
 
+  /*
+   * Challenge 정보 조회 오류
+   */
   if (error) {
     return (
       <main className="flex flex-1 items-center justify-center bg-slate-50 px-6 py-20">
-        <div className="w-full max-w-xl rounded-3xl border border-red-200 bg-white p-8 shadow-sm">
+        <div
+          role="alert"
+          className="w-full max-w-xl rounded-3xl border border-red-200 bg-white p-8 shadow-sm"
+        >
           <h1 className="text-xl font-bold text-slate-900">
-            Challenge를 불러올 수 없습니다.
+            {t('loadFailedTitle')}
           </h1>
 
-          <p className="mt-3 text-red-600">{error}</p>
+          <p className="mt-3 text-red-600">{renderNotice(error)}</p>
 
           <Link
             href="/institution/challenges"
             className="mt-6 inline-block font-bold text-sky-600"
           >
-            ← Challenge 관리로 돌아가기
+            ← {t('backList')}
           </Link>
         </div>
       </main>
     )
   }
 
-  if (!challenge) return null
+  if (!challenge) {
+    return null
+  }
 
   const displayStatus = getDisplayStatus(challenge, currentTime)
 
@@ -1028,7 +1355,7 @@ export default function InstitutionChallengeDetailPage() {
           href="/institution/challenges"
           className="text-sm font-bold text-slate-500 hover:text-slate-800"
         >
-          ← Challenge 관리
+          ← {challengesT('title')}
         </Link>
 
         {/* Challenge 제목 */}
@@ -1036,7 +1363,7 @@ export default function InstitutionChallengeDetailPage() {
           <div>
             <div className="flex flex-wrap items-center gap-3">
               <p className="text-sm font-bold tracking-widest text-sky-600">
-                CHALLENGE MANAGEMENT
+                {challengesT('eyebrow')}
               </p>
 
               <span
@@ -1059,53 +1386,95 @@ export default function InstitutionChallengeDetailPage() {
             )}
           </div>
 
-          {canEditChallenge ? (
-            <Link
-              href={`/institution/challenges/${challenge.id}/edit`}
-              className="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-700 hover:bg-sky-50"
-            >
-              기본 정보 수정
-            </Link>
-          ) : (
-            <button
-              type="button"
-              disabled
-              className="rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-500"
-            >
-              기본 정보 수정
-            </button>
-          )}
+          {/* Challenge 관리 버튼 */}
+          <div className="flex flex-wrap items-center gap-3">
+            {/*
+             * 다국어 콘텐츠 관리
+             *
+             * 전용 페이지에서 Challenge와 Mission의
+             * 외국어 번역을 통합 관리한다.
+             *
+             * 종료 및 보관 상태에서도 조회는 허용하며
+             * 실제 수정 가능 여부는 전용 페이지와
+             * Backend에서 검사한다.
+             */}
+            {managementBusy ? (
+              <button
+                type="button"
+                disabled
+                className="inline-flex cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-500"
+              >
+                <GlobeIcon />
+
+                {translationManagementLabel}
+              </button>
+            ) : (
+              <Link
+                href={`/institution/challenges/${challenge.id}/translations`}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-sky-700"
+              >
+                <GlobeIcon />
+
+                {translationManagementLabel}
+              </Link>
+            )}
+
+            {/* 기본 정보 수정 */}
+            {canEditChallenge && !managementBusy ? (
+              <Link
+                href={`/institution/challenges/${challenge.id}/edit`}
+                className="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-700 hover:bg-sky-50"
+              >
+                {t('edit')}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-500"
+              >
+                {t('edit')}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Challenge 기본 정보 */}
         <section className="mt-8 rounded-3xl border border-slate-200 bg-white p-7 shadow-sm">
-          <h2 className="text-xl font-bold text-slate-900">기본 정보</h2>
+          <h2 className="text-xl font-bold text-slate-900">{t('basicInfo')}</h2>
 
           <div className="mt-6">
-            <p className="text-sm font-bold text-slate-500">설명</p>
+            <p className="text-sm font-bold text-slate-500">
+              {newChallengeT('fields.description')}
+            </p>
 
             <p className="mt-2 whitespace-pre-wrap leading-7 text-slate-700">
-              {challenge.description || '등록된 설명이 없습니다.'}
+              {challenge.description || challengesT('list.noDescription')}
             </p>
           </div>
 
           <div className="mt-6 grid gap-4 border-t border-slate-100 pt-6 sm:grid-cols-3">
             <div>
-              <p className="text-sm font-bold text-slate-500">지역</p>
+              <p className="text-sm font-bold text-slate-500">
+                {newChallengeT('fields.region')}
+              </p>
+
               <p className="mt-2 font-semibold text-slate-900">
-                {challenge.region || '미설정'}
+                {challenge.region || challengesT('list.dateNotSet')}
               </p>
             </div>
 
             <div>
-              <p className="text-sm font-bold text-slate-500">운영 시작 일시</p>
+              <p className="text-sm font-bold text-slate-500">{t('startAt')}</p>
+
               <p className="mt-2 font-semibold text-slate-900">
                 {formatDateTime(challenge.startAt)}
               </p>
             </div>
 
             <div>
-              <p className="text-sm font-bold text-slate-500">운영 종료 일시</p>
+              <p className="text-sm font-bold text-slate-500">{t('endAt')}</p>
+
               <p className="mt-2 font-semibold text-slate-900">
                 {formatDateTime(challenge.endAt)}
               </p>
@@ -1117,19 +1486,21 @@ export default function InstitutionChallengeDetailPage() {
         <section className="mt-8">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="text-xl font-bold text-slate-900">Mission 관리</h2>
+              <h2 className="text-xl font-bold text-slate-900">
+                {t('mission.title')}
+              </h2>
 
               <p className="mt-1 text-sm text-slate-500">
-                Challenge의 관광 장소, 대표사진과 인증 방식을 관리합니다.
+                {t('mission.description')}
               </p>
             </div>
 
-            {canManageMissions ? (
+            {canManageMissions && !managementBusy ? (
               <Link
                 href={`/institution/challenges/${challenge.id}/missions/new`}
                 className="rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white hover:bg-sky-700"
               >
-                + Mission 추가
+                {t('mission.add')}
               </Link>
             ) : (
               <button
@@ -1137,7 +1508,7 @@ export default function InstitutionChallengeDetailPage() {
                 disabled
                 className="rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-500"
               >
-                + Mission 추가
+                {t('mission.add')}
               </button>
             )}
           </div>
@@ -1145,12 +1516,11 @@ export default function InstitutionChallengeDetailPage() {
           {challenge.status === 'ACTIVE' && (
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
               <p className="text-sm font-bold text-amber-700">
-                운영 중에는 Mission을 변경할 수 없습니다.
+                {t('mission.locked')}
               </p>
 
               <p className="mt-1 text-sm leading-6 text-amber-700">
-                Mission 정보나 사진을 변경하려면 Challenge 운영을 먼저
-                중단해주세요.
+                {t('mission.lockedDescription')}
               </p>
             </div>
           )}
@@ -1158,47 +1528,70 @@ export default function InstitutionChallengeDetailPage() {
           {challenge.status === 'PAUSED' && (
             <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50 p-4">
               <p className="text-sm font-bold text-sky-700">
-                현재 운영이 중단되어 있습니다.
+                {t('mission.paused')}
               </p>
 
               <p className="mt-1 text-sm text-sky-700">
-                Mission과 관광지 대표사진을 정비한 뒤 운영을 재개할 수 있습니다.
+                {t('mission.pausedDescription')}
               </p>
             </div>
           )}
 
           {missionError && (
-            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-              {missionError}
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+            >
+              {renderNotice(missionError)}
             </div>
           )}
 
           {missionMessage && (
-            <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
-              {missionMessage}
+            <div
+              role="status"
+              className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700"
+            >
+              {renderNotice(missionMessage)}
             </div>
           )}
 
           {qrError && (
-            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-              {qrError}
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+            >
+              {renderNotice(qrError)}
             </div>
           )}
 
           {qrMessage && (
-            <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700">
-              {qrMessage}
+            <div
+              role="status"
+              className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700"
+            >
+              {renderNotice(qrMessage)}
             </div>
           )}
 
+          {/* Mission 상태별 개수 */}
           <div className="mt-4 flex flex-wrap gap-3 text-sm font-semibold text-slate-500">
-            <span>총 {missions.length}개</span>
-
-            <span className="text-emerald-600">
-              활성 {activeMissionCount}개
+            <span>
+              {t('mission.totalCount', {
+                count: missions.length,
+              })}
             </span>
 
-            <span>비활성 {inactiveMissionCount}개</span>
+            <span className="text-emerald-600">
+              {t('mission.activeCount', {
+                count: activeMissionCount,
+              })}
+            </span>
+
+            <span>
+              {t('mission.inactiveCount', {
+                count: inactiveMissionCount,
+              })}
+            </span>
           </div>
 
           {missions.length === 0 ? (
@@ -1206,11 +1599,11 @@ export default function InstitutionChallengeDetailPage() {
               <div className="text-5xl">📍</div>
 
               <h3 className="mt-5 text-xl font-bold text-slate-900">
-                아직 등록된 Mission이 없습니다.
+                {t('mission.empty')}
               </h3>
 
               <p className="mt-2 text-sm text-slate-500">
-                Mission을 추가하고 관광지 위치와 대표사진을 등록해주세요.
+                {t('mission.emptyDescription')}
               </p>
             </div>
           ) : (
@@ -1229,7 +1622,9 @@ export default function InstitutionChallengeDetailPage() {
                     <div>
                       <div className="flex flex-wrap items-center gap-3">
                         <p className="text-xs font-bold text-sky-600">
-                          MISSION {index + 1}
+                          {t('mission.number', {
+                            number: index + 1,
+                          })}
                         </p>
 
                         <span
@@ -1240,8 +1635,8 @@ export default function InstitutionChallengeDetailPage() {
                           }`}
                         >
                           {mission.status === 'ACTIVE'
-                            ? 'Mission 활성'
-                            : 'Mission 비활성'}
+                            ? t('mission.active')
+                            : t('mission.inactive')}
                         </span>
 
                         <span
@@ -1265,12 +1660,12 @@ export default function InstitutionChallengeDetailPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-end gap-2">
-                      {canManageMissions ? (
+                      {canManageMissions && !managementBusy ? (
                         <Link
                           href={`/institution/challenges/${challenge.id}/missions/${mission.id}/edit`}
                           className="rounded-lg px-3 py-2 text-sm font-bold text-sky-600 hover:bg-sky-50"
                         >
-                          Mission 수정
+                          {t('mission.edit')}
                         </Link>
                       ) : (
                         <button
@@ -1278,25 +1673,21 @@ export default function InstitutionChallengeDetailPage() {
                           disabled
                           className="rounded-lg px-3 py-2 text-sm font-bold text-slate-400"
                         >
-                          Mission 수정 불가
+                          {t('mission.editDisabled')}
                         </button>
                       )}
 
                       <button
                         type="button"
                         onClick={() => void handleToggleMissionStatus(mission)}
-                        disabled={
-                          !canManageMissions ||
-                          missionStatusActionId === mission.id ||
-                          missionDeleteActionId === mission.id
-                        }
+                        disabled={!canManageMissions || managementBusy}
                         className="rounded-xl border border-amber-300 bg-white px-4 py-2 text-sm font-bold text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                       >
                         {missionStatusActionId === mission.id
-                          ? '처리 중...'
+                          ? t('actions.processing')
                           : mission.status === 'ACTIVE'
-                            ? 'Mission 비활성화'
-                            : 'Mission 다시 활성화'}
+                            ? t('mission.deactivate')
+                            : t('mission.activate')}
                       </button>
 
                       <button
@@ -1305,16 +1696,15 @@ export default function InstitutionChallengeDetailPage() {
                         disabled={
                           !canManageMissions ||
                           mission.hasCompletion ||
-                          missionDeleteActionId === mission.id ||
-                          missionStatusActionId === mission.id
+                          managementBusy
                         }
                         className="rounded-xl border border-red-300 bg-white px-4 py-2 text-sm font-bold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                       >
                         {missionDeleteActionId === mission.id
-                          ? '삭제 중...'
+                          ? t('actions.deleting')
                           : mission.hasCompletion
-                            ? 'Mission 삭제 불가'
-                            : 'Mission 삭제'}
+                            ? t('mission.deleteDisabled')
+                            : t('mission.delete')}
                       </button>
                     </div>
                   </div>
@@ -1346,26 +1736,27 @@ export default function InstitutionChallengeDetailPage() {
                       }`}
                     >
                       {mission.hasCompletion
-                        ? `완료 기록 ${mission.completionCount}건 · Mission 삭제 불가`
-                        : '완료 기록 없음 · Mission 삭제 가능'}
+                        ? t('mission.completionRecords', {
+                            count: mission.completionCount,
+                          })
+                        : t('mission.noCompletionRecords')}
                     </p>
 
                     <p className="mt-1 text-xs leading-5 text-slate-600">
                       {mission.hasCompletion
-                        ? '완료 기록 보존을 위해 물리 삭제할 수 없습니다. 비활성화를 사용해주세요.'
-                        : 'DRAFT 또는 PAUSED Challenge에서 Mission을 삭제할 수 있습니다.'}
+                        ? t('mission.preserveRecords')
+                        : t('mission.deleteAvailable')}
                     </p>
                   </div>
 
                   {mission.status === 'INACTIVE' && (
                     <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4">
                       <p className="text-sm font-bold text-slate-700">
-                        현재 비활성화된 Mission입니다.
+                        {t('mission.inactiveTitle')}
                       </p>
 
                       <p className="mt-1 text-xs leading-5 text-slate-500">
-                        신규 인증과 현재 Challenge 완료 조건에서 제외됩니다.
-                        기존 완료 기록, 대표사진 및 QR 정보는 보존됩니다.
+                        {t('mission.inactiveDescription')}
                       </p>
                     </div>
                   )}
@@ -1374,8 +1765,9 @@ export default function InstitutionChallengeDetailPage() {
                   <div className="mt-5 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2 lg:grid-cols-5">
                     <div>
                       <p className="text-xs font-bold text-slate-400">
-                        인증 방식
+                        {t('mission.verificationMode')}
                       </p>
+
                       <p className="mt-1 font-semibold text-slate-800">
                         {verificationLabel(mission.verificationMode)}
                       </p>
@@ -1383,22 +1775,34 @@ export default function InstitutionChallengeDetailPage() {
 
                     <div>
                       <p className="text-xs font-bold text-slate-400">
-                        인증 반경
+                        {t('mission.radius')}
                       </p>
+
                       <p className="mt-1 font-semibold text-slate-800">
-                        {mission.verificationRadius}m
+                        {format.number(mission.verificationRadius, {
+                          style: 'unit',
+                          unit: 'meter',
+                          unitDisplay: 'short',
+                          maximumFractionDigits: 2,
+                        })}
                       </p>
                     </div>
 
                     <div>
-                      <p className="text-xs font-bold text-slate-400">위도</p>
+                      <p className="text-xs font-bold text-slate-400">
+                        {t('mission.latitude')}
+                      </p>
+
                       <p className="mt-1 break-all font-semibold text-slate-800">
                         {mission.latitude}
                       </p>
                     </div>
 
                     <div>
-                      <p className="text-xs font-bold text-slate-400">경도</p>
+                      <p className="text-xs font-bold text-slate-400">
+                        {t('mission.longitude')}
+                      </p>
+
                       <p className="mt-1 break-all font-semibold text-slate-800">
                         {mission.longitude}
                       </p>
@@ -1416,9 +1820,9 @@ export default function InstitutionChallengeDetailPage() {
                       >
                         {mission.qrAvailable
                           ? mission.qrActive
-                            ? '사용 중'
-                            : '비활성'
-                          : '사용 안 함'}
+                            ? t('qr.active')
+                            : t('qr.inactive')
+                          : t('qr.unused')}
                       </p>
                     </div>
                   </div>
@@ -1426,7 +1830,7 @@ export default function InstitutionChallengeDetailPage() {
                   {mission.qrLocationNote && (
                     <div className="mt-5 rounded-xl bg-violet-50 p-4">
                       <p className="text-xs font-bold text-violet-500">
-                        QR 설치 위치
+                        {t('qr.location')}
                       </p>
 
                       <p className="mt-1 text-sm font-semibold text-violet-800">
@@ -1441,12 +1845,11 @@ export default function InstitutionChallengeDetailPage() {
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                           <p className="text-sm font-bold text-violet-800">
-                            QR 관리
+                            {t('qr.title')}
                           </p>
 
                           <p className="mt-1 text-xs leading-5 text-violet-600">
-                            QR 조회는 운영 상태와 관계없이 가능하며, 재발급과
-                            상태 변경은 DRAFT 또는 PAUSED 상태에서만 가능합니다.
+                            {t('qr.description')}
                           </p>
                         </div>
 
@@ -1461,16 +1864,15 @@ export default function InstitutionChallengeDetailPage() {
                         >
                           {mission.qrAvailable
                             ? mission.qrActive
-                              ? 'QR 사용 중'
-                              : 'QR 비활성'
-                            : 'QR 미발급'}
+                              ? t('qr.activeBadge')
+                              : t('qr.inactiveBadge')
+                            : t('qr.notIssued')}
                         </span>
                       </div>
 
                       {mission.status === 'INACTIVE' && (
                         <p className="mt-3 rounded-xl bg-white p-3 text-xs text-slate-600">
-                          Mission 자체가 비활성 상태이므로 QR이 활성화되어
-                          있어도 여행자 인증에 사용할 수 없습니다.
+                          {t('qr.inactiveMissionNotice')}
                         </p>
                       )}
 
@@ -1478,17 +1880,12 @@ export default function InstitutionChallengeDetailPage() {
                         <button
                           type="button"
                           onClick={() => void handleViewQr(mission)}
-                          disabled={
-                            !mission.qrAvailable ||
-                            qrLoadingMissionId === mission.id ||
-                            qrActionMissionId === mission.id ||
-                            missionDeleteActionId === mission.id
-                          }
+                          disabled={!mission.qrAvailable || managementBusy}
                           className="rounded-xl border border-violet-300 bg-white px-4 py-2 text-sm font-bold text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {qrLoadingMissionId === mission.id
-                            ? 'QR 불러오는 중...'
-                            : 'QR 보기'}
+                            ? t('qr.loading')
+                            : t('qr.view')}
                         </button>
 
                         <button
@@ -1497,40 +1894,32 @@ export default function InstitutionChallengeDetailPage() {
                           disabled={
                             !canManageMissions ||
                             !mission.qrAvailable ||
-                            qrActionMissionId === mission.id ||
-                            qrLoadingMissionId === mission.id ||
-                            missionDeleteActionId === mission.id
+                            managementBusy
                           }
                           className="rounded-xl border border-amber-300 bg-white px-4 py-2 text-sm font-bold text-amber-700 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {qrActionMissionId === mission.id
-                            ? '처리 중...'
+                            ? t('actions.processing')
                             : mission.qrActive
-                              ? 'QR 비활성화'
-                              : 'QR 활성화'}
+                              ? t('qr.deactivate')
+                              : t('qr.activate')}
                         </button>
 
                         <button
                           type="button"
                           onClick={() => void handleReissueQr(mission)}
-                          disabled={
-                            !canManageMissions ||
-                            qrActionMissionId === mission.id ||
-                            qrLoadingMissionId === mission.id ||
-                            missionDeleteActionId === mission.id
-                          }
+                          disabled={!canManageMissions || managementBusy}
                           className="rounded-xl border border-sky-300 bg-white px-4 py-2 text-sm font-bold text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {qrActionMissionId === mission.id
-                            ? '처리 중...'
-                            : 'QR 재발급'}
+                            ? t('actions.processing')
+                            : t('qr.reissue')}
                         </button>
                       </div>
 
                       {!canManageMissions && (
                         <p className="mt-3 text-xs font-semibold text-slate-500">
-                          QR 재발급이나 상태 변경이 필요하면 Challenge 운영을
-                          먼저 중단해주세요.
+                          {t('qr.pauseRequired')}
                         </p>
                       )}
                     </div>
@@ -1543,74 +1932,86 @@ export default function InstitutionChallengeDetailPage() {
 
         {/* Challenge 운영 관리 */}
         <section className="mt-8 rounded-3xl border border-slate-200 bg-white p-7 shadow-sm">
-          <h2 className="text-xl font-bold text-slate-900">Challenge 운영</h2>
+          <h2 className="text-xl font-bold text-slate-900">
+            {t('operation.title')}
+          </h2>
 
           {operationError && (
-            <div className="mt-5 rounded-xl bg-red-50 p-4 text-sm font-semibold text-red-700">
-              {operationError}
+            <div
+              role="alert"
+              className="mt-5 rounded-xl bg-red-50 p-4 text-sm font-semibold text-red-700"
+            >
+              {renderNotice(operationError)}
             </div>
           )}
 
           {operationMessage && (
-            <div className="mt-5 rounded-xl bg-emerald-50 p-4 text-sm font-semibold text-emerald-700">
-              {operationMessage}
+            <div
+              role="status"
+              className="mt-5 rounded-xl bg-emerald-50 p-4 text-sm font-semibold text-emerald-700"
+            >
+              {renderNotice(operationMessage)}
             </div>
           )}
 
+          {/* DRAFT 상태 */}
           {challenge.status === 'DRAFT' && (
             <div className="mt-5">
               <div className="rounded-xl bg-slate-50 p-5">
-                <p className="font-bold text-slate-800">운영 준비 중입니다.</p>
+                <p className="font-bold text-slate-800">
+                  {t('operation.draftTitle')}
+                </p>
 
                 <p className="mt-2 text-sm leading-6 text-slate-600">
                   {futureStart
-                    ? 'Mission과 운영 정보를 준비한 뒤 운영 예약을 활성화할 수 있습니다.'
-                    : 'Mission과 운영 정보를 모두 준비한 뒤 Challenge 운영을 시작해주세요.'}
+                    ? t('operation.draftScheduledDescription')
+                    : t('operation.draftDescription')}
                 </p>
               </div>
 
               {activeMissionCount === 0 && (
                 <p className="mt-4 text-sm font-semibold text-amber-700">
-                  활성화된 Mission이 하나 이상 있어야 Challenge 운영을 시작할 수
-                  있습니다.
+                  {t('operation.activeMissionRequired')}
                 </p>
               )}
 
               <button
                 type="button"
                 onClick={() => void handleActivateChallenge()}
-                disabled={Boolean(operationLoading) || activeMissionCount === 0}
+                disabled={managementBusy || activeMissionCount === 0}
                 className="mt-5 rounded-xl bg-emerald-600 px-5 py-3 font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
               >
                 {operationLoading === 'activate'
-                  ? '활성화 중...'
+                  ? t('operation.activating')
                   : futureStart
-                    ? 'Challenge 운영 예약 활성화'
-                    : 'Challenge 운영 시작'}
+                    ? t('operation.activateScheduled')
+                    : t('operation.activate')}
               </button>
 
               <div className="mt-8 border-t border-red-100 pt-6">
-                <p className="font-bold text-red-700">Challenge 삭제</p>
+                <p className="font-bold text-red-700">
+                  {t('operation.delete')}
+                </p>
 
                 <p className="mt-2 text-sm text-slate-500">
-                  운영 전인 DRAFT Challenge만 삭제할 수 있습니다. 등록된
-                  Mission도 함께 삭제됩니다.
+                  {t('operation.deleteDescription')}
                 </p>
 
                 <button
                   type="button"
                   onClick={() => void handleDeleteChallenge()}
-                  disabled={Boolean(operationLoading)}
+                  disabled={managementBusy}
                   className="mt-4 rounded-xl border border-red-300 bg-white px-5 py-3 font-bold text-red-600 hover:bg-red-50 disabled:opacity-50"
                 >
                   {operationLoading === 'delete'
-                    ? '삭제 중...'
-                    : 'Challenge 삭제'}
+                    ? t('actions.deleting')
+                    : t('operation.delete')}
                 </button>
               </div>
             </div>
           )}
 
+          {/* ACTIVE 상태 */}
           {challenge.status === 'ACTIVE' && (
             <div className="mt-5">
               <div
@@ -1624,135 +2025,146 @@ export default function InstitutionChallengeDetailPage() {
               >
                 <p className="font-bold text-slate-800">
                   {displayStatus === 'UPCOMING'
-                    ? '운영 예정인 Challenge입니다.'
+                    ? t('operation.upcomingTitle')
                     : displayStatus === 'EXPIRED'
-                      ? '설정된 운영시간이 종료되었습니다.'
-                      : '현재 운영 중인 Challenge입니다.'}
+                      ? t('operation.expiredTitle')
+                      : t('operation.openTitle')}
                 </p>
 
                 <p className="mt-2 text-sm leading-6 text-slate-600">
                   {displayStatus === 'UPCOMING'
-                    ? `${formatDateTime(challenge.startAt)}부터 자동으로 공개됩니다.`
+                    ? t('operation.upcomingDescription', {
+                        date: formatDateTime(challenge.startAt),
+                      })
                     : displayStatus === 'EXPIRED'
-                      ? '기간을 연장하려면 운영을 중단하고 종료일시를 수정해주세요.'
-                      : '여행자가 Challenge에 참여하고 Mission 인증을 진행할 수 있습니다.'}
+                      ? t('operation.expiredDescription')
+                      : t('operation.openDescription')}
                 </p>
               </div>
 
               <div className="mt-6 grid gap-5 md:grid-cols-2">
                 <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
-                  <h3 className="font-bold text-amber-800">운영 일시 중단</h3>
+                  <h3 className="font-bold text-amber-800">
+                    {t('operation.pauseTitle')}
+                  </h3>
 
                   <p className="mt-2 text-sm text-amber-700">
-                    운영을 중단한 뒤 Mission 및 운영 정보를 수정할 수 있습니다.
+                    {t('operation.pauseDescription')}
                   </p>
 
                   <button
                     type="button"
                     onClick={() => void handlePauseChallenge()}
-                    disabled={Boolean(operationLoading)}
+                    disabled={managementBusy}
                     className="mt-4 rounded-xl border border-amber-300 bg-white px-5 py-3 font-bold text-amber-700 hover:bg-amber-100 disabled:opacity-50"
                   >
                     {operationLoading === 'pause'
-                      ? '운영 중단 중...'
-                      : 'Challenge 운영 중단'}
+                      ? t('operation.pausing')
+                      : t('operation.pause')}
                   </button>
                 </div>
 
                 <div className="rounded-2xl border border-red-200 bg-red-50 p-5">
-                  <h3 className="font-bold text-red-700">최종 운영 종료</h3>
+                  <h3 className="font-bold text-red-700">
+                    {t('operation.endTitle')}
+                  </h3>
 
                   <p className="mt-2 text-sm text-red-700">
-                    최종 종료 후에는 다시 운영할 수 없습니다.
+                    {t('operation.endDescription')}
                   </p>
 
                   <button
                     type="button"
                     onClick={() => void handleEndChallenge()}
-                    disabled={Boolean(operationLoading)}
+                    disabled={managementBusy}
                     className="mt-4 rounded-xl border border-red-300 bg-white px-5 py-3 font-bold text-red-600 hover:bg-red-100 disabled:opacity-50"
                   >
                     {operationLoading === 'end'
-                      ? '종료 중...'
-                      : 'Challenge 최종 종료'}
+                      ? t('operation.ending')
+                      : t('operation.end')}
                   </button>
                 </div>
               </div>
             </div>
           )}
 
+          {/* PAUSED 상태 */}
           {challenge.status === 'PAUSED' && (
             <div className="mt-5">
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
                 <p className="font-bold text-amber-800">
-                  Challenge 운영이 일시 중단되어 있습니다.
+                  {t('operation.pausedTitle')}
                 </p>
 
-                <p className="mt-2 text-sm text-amber-700">
-                  Mission 및 운영 정보를 정비한 뒤 운영을 재개할 수 있습니다.
+                <p className="mt-2 text-sm leading-6 text-amber-700">
+                  {t('operation.pausedDescription')}
                 </p>
               </div>
 
               {activeMissionCount === 0 && (
                 <p className="mt-4 text-sm font-semibold text-amber-700">
-                  운영 재개에는 활성 Mission이 하나 이상 필요합니다.
+                  {t('operation.resumeMissionRequired')}
                 </p>
               )}
 
               <div className="mt-6 grid gap-5 md:grid-cols-2">
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
-                  <h3 className="font-bold text-emerald-700">운영 재개</h3>
+                  <h3 className="font-bold text-emerald-700">
+                    {t('operation.resumeTitle')}
+                  </h3>
 
                   <button
                     type="button"
                     onClick={() => void handleResumeChallenge()}
-                    disabled={
-                      Boolean(operationLoading) || activeMissionCount === 0
-                    }
+                    disabled={managementBusy || activeMissionCount === 0}
                     className="mt-4 rounded-xl bg-emerald-600 px-5 py-3 font-bold text-white hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500"
                   >
                     {operationLoading === 'resume'
-                      ? '운영 재개 중...'
+                      ? t('operation.resuming')
                       : futureStart
-                        ? 'Challenge 운영 예약 활성화'
-                        : 'Challenge 다시 운영'}
+                        ? t('operation.activateScheduled')
+                        : t('operation.resume')}
                   </button>
                 </div>
 
                 <div className="rounded-2xl border border-red-200 bg-red-50 p-5">
-                  <h3 className="font-bold text-red-700">최종 운영 종료</h3>
+                  <h3 className="font-bold text-red-700">
+                    {t('operation.endTitle')}
+                  </h3>
 
                   <button
                     type="button"
                     onClick={() => void handleEndChallenge()}
-                    disabled={Boolean(operationLoading)}
+                    disabled={managementBusy}
                     className="mt-4 rounded-xl border border-red-300 bg-white px-5 py-3 font-bold text-red-600 hover:bg-red-100 disabled:opacity-50"
                   >
                     {operationLoading === 'end'
-                      ? '종료 중...'
-                      : 'Challenge 최종 종료'}
+                      ? t('operation.ending')
+                      : t('operation.end')}
                   </button>
                 </div>
               </div>
             </div>
           )}
 
+          {/* ENDED 상태 */}
           {challenge.status === 'ENDED' && (
             <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-5">
               <p className="font-bold text-red-700">
-                최종 종료된 Challenge입니다.
+                {t('operation.endedTitle')}
               </p>
 
               <p className="mt-2 text-sm text-red-700">
-                기존 참여 및 Mission 완료 기록은 보존됩니다.
+                {t('operation.endedDescription')}
               </p>
             </div>
           )}
 
+          {/* ARCHIVED 상태 */}
           {challenge.status === 'ARCHIVED' && (
             <div className="mt-5 rounded-xl bg-slate-100 p-5">
               <p className="font-bold text-slate-700">
-                보관된 Challenge입니다.
+                {t('operation.archivedTitle')}
               </p>
             </div>
           )}
@@ -1779,14 +2191,15 @@ export default function InstitutionChallengeDetailPage() {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-bold tracking-widest text-violet-600">
-                  MISSION QR
+                  {t('qr.modalTitle')}
                 </p>
 
                 <h2
                   id="mission-qr-modal-title"
                   className="mt-2 text-2xl font-bold text-slate-900"
                 >
-                  {qrModal.missionTitle}
+                  {missions.find((mission) => mission.id === qrModal.missionId)
+                    ?.title ?? qrModal.missionTitle}
                 </h2>
               </div>
 
@@ -1795,14 +2208,18 @@ export default function InstitutionChallengeDetailPage() {
                 onClick={() => setQrModal(null)}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-500 hover:bg-slate-100"
               >
-                닫기
+                {t('actions.close')}
               </button>
             </div>
 
             <div className="mt-6 flex justify-center rounded-2xl border border-slate-200 bg-white p-5">
               <img
                 src={qrModal.qrDataUrl}
-                alt={`${qrModal.missionTitle} Mission QR`}
+                alt={t('qr.imageAlt', {
+                  name:
+                    missions.find((mission) => mission.id === qrModal.missionId)
+                      ?.title ?? qrModal.missionTitle,
+                })}
                 className="h-72 w-72 max-w-full object-contain"
               />
             </div>
@@ -1818,23 +2235,23 @@ export default function InstitutionChallengeDetailPage() {
             >
               <p className="text-sm font-bold">
                 {qrModal.missionStatus === 'INACTIVE'
-                  ? '현재 Mission 자체가 비활성 상태입니다.'
+                  ? t('qr.missionInactiveTitle')
                   : qrModal.qrActive
-                    ? '현재 이 QR은 사용 중입니다.'
-                    : '현재 이 QR은 비활성 상태입니다.'}
+                    ? t('qr.activeTitle')
+                    : t('qr.inactiveTitle')}
               </p>
 
               <p className="mt-1 text-xs leading-5">
                 {qrModal.missionStatus === 'INACTIVE'
-                  ? 'Mission이 비활성 상태이므로 여행자 인증에는 사용할 수 없습니다.'
+                  ? t('qr.missionInactiveDescription')
                   : qrModal.qrActive
-                    ? '여행자가 이 QR을 스캔하여 Mission 인증에 사용할 수 있습니다.'
-                    : '기관에서는 QR을 확인할 수 있지만 여행자 인증에는 사용할 수 없습니다.'}
+                    ? t('qr.activeDescription')
+                    : t('qr.inactiveDescription')}
               </p>
             </div>
 
             <div className="mt-4 rounded-xl bg-slate-50 p-4">
-              <p className="text-xs font-bold text-slate-500">QR 연결 주소</p>
+              <p className="text-xs font-bold text-slate-500">{t('qr.url')}</p>
 
               <p className="mt-1 break-all text-xs leading-5 text-slate-600">
                 {qrModal.qrUrl}
@@ -1842,8 +2259,7 @@ export default function InstitutionChallengeDetailPage() {
             </div>
 
             <p className="mt-4 text-xs leading-5 text-slate-500">
-              QR 재발급 시 기존 QR은 즉시 무효화됩니다. 실제 관광지에 설치한
-              QR을 교체해야 하는 경우에만 재발급해주세요.
+              {t('qr.reissueNotice')}
             </p>
           </div>
         </div>

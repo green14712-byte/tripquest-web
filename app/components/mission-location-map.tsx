@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useTranslations, useLocale, useFormatter } from 'next-intl'
 
-import type { Circle, CircleMarker, Map as LeafletMap } from 'leaflet'
+import type { Circle, CircleMarker, Map as LeafletMap, Control } from 'leaflet'
 
 type MissionLocationMapProps = {
   latitude: number | null
@@ -37,6 +38,14 @@ type SearchResult = {
   lon: string
 }
 
+type SearchError =
+  | 'queryRequired'
+  | 'searchFailed'
+  | 'noResults'
+  | 'searchError'
+  | 'invalidCoordinates'
+  | ''
+
 export default function MissionLocationMap({
   latitude,
   longitude,
@@ -44,6 +53,14 @@ export default function MissionLocationMap({
   onLocationChange,
   readOnly = false,
 }: MissionLocationMapProps) {
+  const t = useTranslations('MissionLocationMap')
+
+  const mapT = useTranslations('ChallengeSummaryMap')
+
+  const locale = useLocale()
+
+  const format = useFormatter()
+
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   const mapRef = useRef<LeafletMap | null>(null)
@@ -54,9 +71,22 @@ export default function MissionLocationMap({
 
   const leafletRef = useRef<typeof import('leaflet') | null>(null)
 
+  const zoomControlRef = useRef<Control.Zoom | null>(null)
+
   const onLocationChangeRef = useRef(onLocationChange)
 
   const readOnlyRef = useRef(readOnly)
+
+  /*
+   * 최초 지도 생성 시 사용할 위치.
+   *
+   * 언어가 변경되거나 부모 화면이 다시 렌더링되어도
+   * 지도를 불필요하게 다시 생성하지 않는다.
+   */
+  const initialLocationRef = useRef({
+    latitude,
+    longitude,
+  })
 
   /*
    * Leaflet 지도가 실제 생성됐는지 확인하는 상태.
@@ -72,7 +102,7 @@ export default function MissionLocationMap({
 
   const [searchLoading, setSearchLoading] = useState(false)
 
-  const [searchError, setSearchError] = useState('')
+  const [searchError, setSearchError] = useState<SearchError>('')
 
   /*
    * 부모 callback이 변경되더라도
@@ -95,6 +125,8 @@ export default function MissionLocationMap({
   useEffect(() => {
     let cancelled = false
 
+    let resizeTimer: number | null = null
+
     async function initializeMap() {
       const L = await import('leaflet')
 
@@ -104,6 +136,10 @@ export default function MissionLocationMap({
 
       leafletRef.current = L
 
+      const initialLatitude = initialLocationRef.current.latitude
+
+      const initialLongitude = initialLocationRef.current.longitude
+
       /*
        * 위치가 존재하면 해당 Mission 위치에서 시작한다.
        *
@@ -111,14 +147,19 @@ export default function MissionLocationMap({
        * 대한민국 전체가 보이도록 한다.
        */
       const initialCenter: [number, number] =
-        latitude !== null && longitude !== null
-          ? [latitude, longitude]
+        initialLatitude !== null && initialLongitude !== null
+          ? [initialLatitude, initialLongitude]
           : [36.5, 127.8]
 
-      const initialZoom = latitude !== null && longitude !== null ? 16 : 7
+      const initialZoom =
+        initialLatitude !== null && initialLongitude !== null ? 16 : 7
 
+      /*
+       * 확대 / 축소 컨트롤은
+       * 아래 다국어 전용 effect에서 추가한다.
+       */
       const map = L.map(containerRef.current, {
-        zoomControl: true,
+        zoomControl: false,
       }).setView(initialCenter, initialZoom)
 
       /*
@@ -145,11 +186,8 @@ export default function MissionLocationMap({
       mapRef.current = map
 
       /*
-       * 중요:
-       *
-       * 여기까지 와야 실제 Leaflet map이 준비된 것이다.
-       * mapReady를 true로 변경해서
-       * 아래 중심점 / 인증 반경 effect를 다시 실행한다.
+       * Leaflet map이 실제 준비된 뒤
+       * 중심점 / 인증 반경 effect를 실행한다.
        */
       setMapReady(true)
 
@@ -157,7 +195,15 @@ export default function MissionLocationMap({
        * grid / flex 내부에서 지도가 생성될 경우
        * 크기를 다시 계산한다.
        */
-      window.setTimeout(() => {
+      resizeTimer = window.setTimeout(() => {
+        if (
+          cancelled ||
+          mapRef.current !== map ||
+          !map.getContainer().isConnected
+        ) {
+          return
+        }
+
         map.invalidateSize()
       }, 0)
     }
@@ -166,6 +212,16 @@ export default function MissionLocationMap({
 
     return () => {
       cancelled = true
+
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer)
+      }
+
+      if (zoomControlRef.current) {
+        zoomControlRef.current.remove()
+
+        zoomControlRef.current = null
+      }
 
       if (mapRef.current) {
         mapRef.current.remove()
@@ -180,6 +236,56 @@ export default function MissionLocationMap({
       leafletRef.current = null
     }
   }, [])
+
+  /*
+   * 확대 / 축소 버튼의 다국어 지원
+   *
+   * 언어가 변경되면 지도 전체를 다시 생성하지 않고
+   * 확대 / 축소 컨트롤만 갱신한다.
+   */
+  const zoomInTitle = mapT('zoomIn')
+
+  const zoomOutTitle = mapT('zoomOut')
+
+  useEffect(() => {
+    if (!mapReady) {
+      return
+    }
+
+    const L = leafletRef.current
+
+    const map = mapRef.current
+
+    if (!L || !map) {
+      return
+    }
+
+    if (zoomControlRef.current) {
+      zoomControlRef.current.remove()
+
+      zoomControlRef.current = null
+    }
+
+    const zoomControl = L.control
+      .zoom({
+        position: 'topleft',
+
+        zoomInTitle,
+
+        zoomOutTitle,
+      })
+      .addTo(map)
+
+    zoomControlRef.current = zoomControl
+
+    return () => {
+      if (zoomControlRef.current === zoomControl) {
+        zoomControl.remove()
+
+        zoomControlRef.current = null
+      }
+    }
+  }, [mapReady, zoomInTitle, zoomOutTitle])
 
   /*
    * Mission 위치 / 인증 반경 표시
@@ -237,6 +343,8 @@ export default function MissionLocationMap({
 
     /*
      * GPS 인증 가능 반경
+     *
+     * 기존 반경 계산 및 표시 방식 유지
      */
     if (!radiusCircleRef.current) {
       radiusCircleRef.current = L.circle(position, {
@@ -266,12 +374,17 @@ export default function MissionLocationMap({
      * 1000m → 더 넓게 표시
      */
     if (readOnly && radiusCircleRef.current) {
-      window.setTimeout(() => {
+      const resizeTimer = window.setTimeout(() => {
         const currentMap = mapRef.current
 
         const currentCircle = radiusCircleRef.current
 
-        if (!currentMap || !currentCircle) {
+        if (
+          !currentMap ||
+          !currentCircle ||
+          currentMap !== map ||
+          !currentMap.getContainer().isConnected
+        ) {
           return
         }
 
@@ -284,7 +397,9 @@ export default function MissionLocationMap({
         })
       }, 0)
 
-      return
+      return () => {
+        window.clearTimeout(resizeTimer)
+      }
     }
 
     /*
@@ -300,14 +415,14 @@ export default function MissionLocationMap({
    * readOnly에서는 호출되지 않는다.
    */
   async function handleSearch() {
-    if (readOnly) {
+    if (readOnly || searchLoading) {
       return
     }
 
     const query = searchQuery.trim()
 
     if (!query) {
-      setSearchError('검색할 장소를 입력해주세요.')
+      setSearchError('queryRequired')
 
       setSearchResults([])
 
@@ -321,6 +436,29 @@ export default function MissionLocationMap({
     setSearchResults([])
 
     try {
+      /*
+       * 현재 선택한 언어를 우선 사용한다.
+       *
+       * 예:
+       * ko    → 한국어
+       * en    → 영어
+       * ja    → 일본어
+       * zh-CN → 중국어 간체
+       *
+       * 해당 언어의 지명 정보가 없을 경우
+       * 한국어 또는 영어를 우선 후보로 사용한다.
+       */
+      const searchLanguage =
+        locale === 'ko'
+          ? 'ko,en'
+          : locale === 'en'
+            ? 'en,ko'
+            : locale === 'ja'
+              ? 'ja,ko,en'
+              : locale === 'zh-CN'
+                ? 'zh-CN,zh,ko,en'
+                : 'ko,en'
+
       const params = new URLSearchParams({
         q: query,
 
@@ -330,7 +468,7 @@ export default function MissionLocationMap({
 
         countrycodes: 'kr',
 
-        'accept-language': 'ko',
+        'accept-language': searchLanguage,
       })
 
       const response = await fetch(
@@ -338,26 +476,32 @@ export default function MissionLocationMap({
       )
 
       if (!response.ok) {
-        throw new Error('장소 검색에 실패했습니다.')
+        console.error('Location search failed:', response.status)
+
+        setSearchError('searchFailed')
+
+        return
       }
 
       const data: SearchResult[] = await response.json()
 
+      if (!Array.isArray(data)) {
+        setSearchError('searchFailed')
+
+        return
+      }
+
       if (data.length === 0) {
-        setSearchError(
-          '검색 결과가 없습니다. 장소명이나 주소를 조금 다르게 입력해보세요.',
-        )
+        setSearchError('noResults')
 
         return
       }
 
       setSearchResults(data)
     } catch (err) {
-      if (err instanceof Error) {
-        setSearchError(err.message)
-      } else {
-        setSearchError('장소 검색 중 오류가 발생했습니다.')
-      }
+      console.error('Location search error:', err)
+
+      setSearchError('searchError')
     } finally {
       setSearchLoading(false)
     }
@@ -375,8 +519,11 @@ export default function MissionLocationMap({
 
     const selectedLongitude = Number(result.lon)
 
-    if (Number.isNaN(selectedLatitude) || Number.isNaN(selectedLongitude)) {
-      setSearchError('검색 위치 좌표를 확인할 수 없습니다.')
+    if (
+      !Number.isFinite(selectedLatitude) ||
+      !Number.isFinite(selectedLongitude)
+    ) {
+      setSearchError('invalidCoordinates')
 
       return
     }
@@ -390,6 +537,24 @@ export default function MissionLocationMap({
     setSearchResults([])
 
     setSearchError('')
+  }
+
+  /*
+   * GPS 인증 반경 표시
+   *
+   * 실제 인증 반경 값은 변경하지 않고
+   * 화면에서만 언어별 거리 단위로 표시한다.
+   */
+  function formatRadius(value: number) {
+    return format.number(value, {
+      style: 'unit',
+
+      unit: 'meter',
+
+      unitDisplay: 'short',
+
+      maximumFractionDigits: 2,
+    })
   }
 
   return (
@@ -412,7 +577,8 @@ export default function MissionLocationMap({
                     }
                   }
                 }}
-                placeholder="장소명 또는 주소 검색"
+                placeholder={t('searchPlaceholder')}
+                aria-label={t('searchPlaceholder')}
                 className="min-w-0 flex-1 rounded-xl border border-slate-300 px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-sky-500"
               />
 
@@ -422,20 +588,24 @@ export default function MissionLocationMap({
                 disabled={searchLoading}
                 className="shrink-0 rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                {searchLoading ? '검색 중...' : '검색'}
+                {searchLoading ? t('searching') : t('search')}
               </button>
             </div>
 
-            <p className="mt-2 text-xs text-slate-400">
-              예: 중부대학교 고양캠퍼스, 경복궁, 서울역
-            </p>
+            {/* 장소 검색 예시 */}
+            <p className="mt-2 text-xs text-slate-400">{t('searchExample')}</p>
 
+            {/* 장소 검색 오류 */}
             {searchError && (
-              <div className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
-                {searchError}
+              <div
+                role="alert"
+                className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-700"
+              >
+                {t(`errors.${searchError}`)}
               </div>
             )}
 
+            {/* 장소 검색 결과 */}
             {searchResults.length > 0 && (
               <div className="mt-3 overflow-hidden rounded-xl border border-slate-200">
                 {searchResults.map((result, index) => (
@@ -470,33 +640,51 @@ export default function MissionLocationMap({
       <div className="border-t border-slate-200 bg-white px-4 py-3">
         {latitude === null || longitude === null ? (
           <p className="text-sm font-semibold text-slate-500">
-            {readOnly
-              ? 'Mission 위치 정보를 확인할 수 없습니다.'
-              : '장소를 검색하거나 지도에서 Mission 위치를 클릭해주세요.'}
+            {readOnly ? t('locationUnavailable') : t('selectLocation')}
           </p>
         ) : readOnly ? (
+          /*
+           * USER 공개 화면
+           *
+           * Mission 위치 및 GPS 인증 반경 표시
+           */
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-bold text-slate-400">Mission 위치</p>
-
-              <p className="mt-1 text-sm font-semibold text-slate-700">
-                위도 {latitude.toFixed(6)}
+              <p className="text-xs font-bold text-slate-400">
+                {t('missionLocation')}
               </p>
 
               <p className="mt-1 text-sm font-semibold text-slate-700">
-                경도 {longitude.toFixed(6)}
+                {t('latitude', {
+                  value: latitude.toFixed(6),
+                })}
+              </p>
+
+              <p className="mt-1 text-sm font-semibold text-slate-700">
+                {t('longitude', {
+                  value: longitude.toFixed(6),
+                })}
               </p>
             </div>
 
             <div className="rounded-xl bg-sky-50 px-4 py-2 text-right">
-              <p className="text-xs font-bold text-sky-500">GPS 인증 반경</p>
+              <p className="text-xs font-bold text-sky-500">{t('gpsRadius')}</p>
 
-              <p className="mt-1 font-bold text-sky-700">{radius}m</p>
+              <p className="mt-1 font-bold text-sky-700">
+                {formatRadius(radius)}
+              </p>
             </div>
           </div>
         ) : (
+          /*
+           * 기관 Mission 생성/수정 화면
+           *
+           * 선택된 좌표 표시
+           */
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <p className="font-semibold text-slate-700">선택된 위치</p>
+            <p className="font-semibold text-slate-700">
+              {t('selectedLocation')}
+            </p>
 
             <p className="text-slate-500">
               {latitude.toFixed(6)}, {longitude.toFixed(6)}

@@ -2,11 +2,18 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
+import { useTranslations } from 'next-intl'
+
 import { supabase } from '../lib/supabase'
 
 export default function SignupTypePage() {
+  const t = useTranslations('Signup')
+
   const [googleLoading, setGoogleLoading] = useState(false)
-  const [googleError, setGoogleError] = useState('')
+
+  const [googleError, setGoogleError] = useState<
+    'googleSignupFailed' | 'googleSignupError' | ''
+  >('')
 
   /*
    * Google 간편가입 / 로그인
@@ -40,12 +47,14 @@ export default function SignupTypePage() {
       })
 
       if (error) {
-        setGoogleError(
-          error.message || 'Google 회원가입을 시작하지 못했습니다.',
-        )
+        console.error('Google signup error:', error.message)
+
+        setGoogleError('googleSignupFailed')
       }
-    } catch {
-      setGoogleError('Google 회원가입 처리 중 오류가 발생했습니다.')
+    } catch (error) {
+      console.error('Google signup error:', error)
+
+      setGoogleError('googleSignupError')
     } finally {
       setGoogleLoading(false)
     }
@@ -60,12 +69,10 @@ export default function SignupTypePage() {
           </p>
 
           <h1 className="mt-3 text-3xl font-bold text-slate-900 sm:text-4xl">
-            회원가입
+            {t('title')}
           </h1>
 
-          <p className="mt-3 text-slate-600">
-            Trip Quest Korea를 어떤 목적으로 이용하시나요?
-          </p>
+          <p className="mt-3 text-slate-600">{t('description')}</p>
 
           <div className="mt-10 grid gap-5 md:grid-cols-2">
             {/* 일반 여행자 회원가입 */}
@@ -78,15 +85,16 @@ export default function SignupTypePage() {
               </div>
 
               <h2 className="mt-5 text-xl font-bold text-slate-900 group-hover:text-sky-700">
-                여행자로 가입
+                {t('traveler.title')}
               </h2>
 
               <p className="mt-3 text-sm leading-6 text-slate-600">
-                한국의 관광 Challenge에 참여하고 Mission을 수행하며 여행 기록과
-                배지를 모을 수 있습니다.
+                {t('traveler.description')}
               </p>
 
-              <div className="mt-6 font-bold text-sky-600">일반 회원가입 →</div>
+              <div className="mt-6 font-bold text-sky-600">
+                {t('traveler.action')} →
+              </div>
             </Link>
 
             {/* 기관 회원가입 */}
@@ -99,28 +107,25 @@ export default function SignupTypePage() {
               </div>
 
               <h2 className="mt-5 text-xl font-bold text-slate-900 group-hover:text-violet-700">
-                기관으로 가입 신청
+                {t('institution.title')}
               </h2>
 
               <p className="mt-3 text-sm leading-6 text-slate-600">
-                관광기관, 지자체 등 기관 담당자가 Challenge와 Mission을 운영하기
-                위해 가입을 신청합니다.
+                {t('institution.description')}
               </p>
 
               <div className="mt-6 font-bold text-violet-600">
-                기관 가입 신청 →
+                {t('institution.action')} →
               </div>
             </Link>
           </div>
 
+          {/* 기관 가입 및 승인 안내 */}
           <div className="mt-8 rounded-2xl bg-amber-50 p-5">
-            <p className="font-bold text-amber-900">
-              기관 계정은 바로 생성되지 않습니다.
-            </p>
+            <p className="font-bold text-amber-900">{t('notice.title')}</p>
 
             <p className="mt-2 text-sm leading-6 text-amber-800">
-              기관 가입 신청 후 관리자 검토와 승인을 받아야 기관 기능을 사용할
-              수 있습니다. 승인 전에는 일반 USER 권한이 유지됩니다.
+              {t('notice.description')}
             </p>
           </div>
 
@@ -130,7 +135,7 @@ export default function SignupTypePage() {
               <div className="grow border-t border-slate-200" />
 
               <span className="mx-4 shrink-0 text-xs font-medium text-slate-400">
-                또는
+                {t('google.or')}
               </span>
 
               <div className="grow border-t border-slate-200" />
@@ -146,33 +151,36 @@ export default function SignupTypePage() {
                 G
               </span>
 
-              {googleLoading ? 'Google 연결 중...' : 'Google로 계속하기'}
+              {googleLoading ? t('google.connecting') : t('google.continue')}
             </button>
 
             <p className="mt-3 text-center text-xs leading-5 text-slate-500">
-              Google로 처음 이용하는 경우 일반 USER 계정이 생성됩니다.
+              {t('google.accountNotice')}
             </p>
 
             <p className="mt-1 text-center text-xs leading-5 text-slate-500">
-              기관 담당자는 Google로 가입한 뒤 기관 가입 신청을 진행할 수
-              있습니다.
+              {t('google.institutionNotice')}
             </p>
 
             {googleError && (
-              <div className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
-                {googleError}
+              <div
+                role="alert"
+                className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-700"
+              >
+                {t(`errors.${googleError}`)}
               </div>
             )}
           </div>
 
+          {/* 기존 회원 로그인 */}
           <div className="mt-8 border-t border-slate-200 pt-6 text-center">
             <p className="text-sm text-slate-600">
-              이미 계정이 있나요?{' '}
+              {t('alreadyHaveAccount')}{' '}
               <Link
                 href="/login"
                 className="font-bold text-sky-600 hover:text-sky-700"
               >
-                로그인
+                {t('login')}
               </Link>
             </p>
           </div>

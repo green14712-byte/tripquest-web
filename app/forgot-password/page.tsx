@@ -3,40 +3,157 @@
 import Link from 'next/link'
 import { FormEvent, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { useTranslations } from 'next-intl'
+
 import { API_BASE_URL } from '../lib/api'
 
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  translateApiError,
+} from '../lib/api-error'
+
 type ApiResponse = {
+  statusCode?: number
+  code?: string
   message?: string | string[]
+  error?: string
   resetToken?: string
-}
-
-function getMessage(message: string | string[] | undefined, fallback: string) {
-  if (Array.isArray(message)) {
-    return message.join(' ')
-  }
-
-  return message ?? fallback
 }
 
 type Step = 'EMAIL' | 'CODE' | 'PASSWORD'
 
+type ErrorMessage =
+  | 'emailRequired'
+  | 'sendCodeFailed'
+  | 'resendCodeFailed'
+  | 'invalidCode'
+  | 'verifyCodeFailed'
+  | 'missingResetToken'
+  | 'passwordTooShort'
+  | 'passwordTooLong'
+  | 'passwordMismatch'
+  | 'verificationRequired'
+  | 'resetFailed'
+  | 'serverConnection'
+
+type SuccessMessage = 'codeSent' | 'codeResent' | 'emailVerified' | ''
+
+/*
+ * 오류 메시지 대신 번역 키와
+ * Backend 오류 응답을 저장한다.
+ *
+ * 언어 변경 시 현재 오류 메시지도
+ * 선택한 언어에 맞게 다시 번역한다.
+ */
+type PasswordResetErrorState = {
+  fallbackKey: ErrorMessage
+
+  apiData?: unknown
+}
+
 export default function ForgotPasswordPage() {
   const router = useRouter()
+
+  const t = useTranslations('ForgotPassword')
+
+  const apiErrorT = useTranslations('ApiErrors')
 
   const [step, setStep] = useState<Step>('EMAIL')
 
   const [email, setEmail] = useState('')
+
   const [code, setCode] = useState('')
 
   const [resetToken, setResetToken] = useState('')
 
   const [newPassword, setNewPassword] = useState('')
+
   const [newPasswordConfirm, setNewPasswordConfirm] = useState('')
 
   const [loading, setLoading] = useState(false)
 
-  const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
+  const [error, setError] = useState<PasswordResetErrorState | null>(null)
+
+  const [message, setMessage] = useState<SuccessMessage>('')
+
+  /*
+   * Backend 오류 코드가 존재하면
+   * ApiErrors의 번역 메시지를 사용한다.
+   *
+   * 오류 코드가 없거나 등록되지 않은 경우
+   * ForgotPassword의 기존 번역 메시지를 사용한다.
+   */
+  const errorMessage = error
+    ? translateApiError(
+        error.apiData,
+        apiErrorT,
+        t(`errors.${error.fallbackKey}`),
+      )
+    : ''
+
+  /*
+   * 성공 및 오류 메시지 초기화
+   */
+  function resetMessages() {
+    setError(null)
+
+    setMessage('')
+  }
+
+  /*
+   * 프론트엔드 자체 검증 오류 설정
+   */
+  function setLocalError(fallbackKey: ErrorMessage) {
+    setError({
+      fallbackKey,
+    })
+  }
+
+  /*
+   * Backend 오류 응답 처리
+   *
+   * 예상된 API 실패에는 console.warn을 사용한다.
+   *
+   * 사용자 화면에서는 서버 원문 대신
+   * 선택한 언어에 맞는 번역 메시지를 표시한다.
+   */
+  function setApiError(
+    context: string,
+    response: Response,
+    data: unknown,
+    fallbackKey: ErrorMessage,
+  ) {
+    console.warn(context, {
+      statusCode: response.status,
+
+      code: getApiErrorCode(data),
+
+      message: getApiErrorMessage(data),
+    })
+
+    setError({
+      fallbackKey,
+
+      apiData: data,
+    })
+  }
+
+  /*
+   * 비밀번호 재설정 관련 입력값 초기화
+   *
+   * 이메일 변경 또는 인증번호 재발송 시
+   * 이전 인증 정보가 남지 않도록 한다.
+   */
+  function resetVerificationState() {
+    setCode('')
+
+    setResetToken('')
+
+    setNewPassword('')
+
+    setNewPasswordConfirm('')
+  }
 
   /*
    * 1단계:
@@ -45,13 +162,17 @@ export default function ForgotPasswordPage() {
   async function sendCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    setError('')
-    setMessage('')
+    if (loading) {
+      return
+    }
+
+    resetMessages()
 
     const normalizedEmail = email.trim().toLowerCase()
 
     if (!normalizedEmail) {
-      setError('이메일을 입력해주세요.')
+      setLocalError('emailRequired')
+
       return
     }
 
@@ -78,23 +199,37 @@ export default function ForgotPasswordPage() {
         .catch(() => null)) as ApiResponse | null
 
       if (!response.ok) {
-        setError(getMessage(data?.message, '인증번호 발송에 실패했습니다.'))
+        /*
+         * 인증번호 발송 단계에서는
+         * 가입 여부를 노출하지 않도록
+         * 기존 일반 오류 메시지를 유지한다.
+         */
+        console.warn('Password reset code request failed:', {
+          statusCode: response.status,
+
+          code: getApiErrorCode(data),
+        })
+
+        setLocalError('sendCodeFailed')
 
         return
       }
 
       setEmail(normalizedEmail)
 
-      setMessage(
-        getMessage(
-          data?.message,
-          '입력한 이메일이 가입된 계정이라면 인증번호가 전송됩니다.',
-        ),
-      )
+      resetVerificationState()
+
+      /*
+       * 가입된 계정의 존재 여부를 노출하지 않도록
+       * 모든 성공 응답에 동일한 안내 문구를 사용한다.
+       */
+      setMessage('codeSent')
 
       setStep('CODE')
-    } catch {
-      setError('서버에 연결할 수 없습니다.')
+    } catch (err) {
+      console.error('Password reset code request error:', err)
+
+      setLocalError('serverConnection')
     } finally {
       setLoading(false)
     }
@@ -104,8 +239,11 @@ export default function ForgotPasswordPage() {
    * 인증번호 재발송
    */
   async function resendCode() {
-    setError('')
-    setMessage('')
+    if (loading) {
+      return
+    }
+
+    resetMessages()
 
     setLoading(true)
 
@@ -130,16 +268,32 @@ export default function ForgotPasswordPage() {
         .catch(() => null)) as ApiResponse | null
 
       if (!response.ok) {
-        setError(getMessage(data?.message, '인증번호 재발송에 실패했습니다.'))
+        /*
+         * 최초 인증번호 요청과 동일하게
+         * 계정 관련 상세 오류는 노출하지 않는다.
+         */
+        console.warn('Password reset code resend failed:', {
+          statusCode: response.status,
+
+          code: getApiErrorCode(data),
+        })
+
+        setLocalError('resendCodeFailed')
 
         return
       }
 
-      setCode('')
+      /*
+       * 새 인증번호 발송 후
+       * 이전 인증번호 및 토큰 초기화
+       */
+      resetVerificationState()
 
-      setMessage('새 인증번호를 요청했습니다.')
-    } catch {
-      setError('서버에 연결할 수 없습니다.')
+      setMessage('codeResent')
+    } catch (err) {
+      console.error('Password reset code resend error:', err)
+
+      setLocalError('serverConnection')
     } finally {
       setLoading(false)
     }
@@ -152,11 +306,18 @@ export default function ForgotPasswordPage() {
   async function verifyCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    setError('')
-    setMessage('')
+    if (loading) {
+      return
+    }
 
+    resetMessages()
+
+    /*
+     * 기존 6자리 숫자 인증번호 검증 유지
+     */
     if (!/^\d{6}$/.test(code)) {
-      setError('인증번호 6자리를 입력해주세요.')
+      setLocalError('invalidCode')
+
       return
     }
 
@@ -174,6 +335,7 @@ export default function ForgotPasswordPage() {
 
           body: JSON.stringify({
             email,
+
             code,
           }),
         },
@@ -184,23 +346,41 @@ export default function ForgotPasswordPage() {
         .catch(() => null)) as ApiResponse | null
 
       if (!response.ok) {
-        setError(getMessage(data?.message, '인증번호 확인에 실패했습니다.'))
+        /*
+         * 인증번호 불일치, 만료,
+         * 입력 횟수 초과 등 Backend 오류 코드 연결
+         */
+        setApiError(
+          'Password reset verification failed:',
+          response,
+          data,
+          'verifyCodeFailed',
+        )
 
         return
       }
 
-      if (!data?.resetToken) {
-        setError('비밀번호 재설정 정보를 확인할 수 없습니다.')
+      /*
+       * 비밀번호 재설정 토큰이 정상적으로
+       * 반환되었는지 확인한다.
+       */
+      if (typeof data?.resetToken !== 'string' || !data.resetToken) {
+        setLocalError('missingResetToken')
+
         return
       }
 
       setResetToken(data.resetToken)
 
-      setMessage('이메일 인증이 완료되었습니다.')
+      setCode('')
+
+      setMessage('emailVerified')
 
       setStep('PASSWORD')
-    } catch {
-      setError('서버에 연결할 수 없습니다.')
+    } catch (err) {
+      console.error('Password reset verification request error:', err)
+
+      setLocalError('serverConnection')
     } finally {
       setLoading(false)
     }
@@ -213,26 +393,45 @@ export default function ForgotPasswordPage() {
   async function resetPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    setError('')
-    setMessage('')
+    if (loading) {
+      return
+    }
 
+    resetMessages()
+
+    /*
+     * 기존 비밀번호 최소 길이 검증
+     */
     if (newPassword.length < 8) {
-      setError('새 비밀번호는 최소 8자 이상이어야 합니다.')
+      setLocalError('passwordTooShort')
+
       return
     }
 
+    /*
+     * 기존 비밀번호 최대 길이 검증
+     */
     if (newPassword.length > 64) {
-      setError('새 비밀번호는 최대 64자까지 사용할 수 있습니다.')
+      setLocalError('passwordTooLong')
+
       return
     }
 
+    /*
+     * 새 비밀번호 확인 검증
+     */
     if (newPassword !== newPasswordConfirm) {
-      setError('새 비밀번호와 비밀번호 확인이 일치하지 않습니다.')
+      setLocalError('passwordMismatch')
+
       return
     }
 
+    /*
+     * 비밀번호 재설정 인증 토큰 확인
+     */
     if (!resetToken) {
-      setError('비밀번호 재설정 인증을 다시 진행해주세요.')
+      setLocalError('verificationRequired')
+
       return
     }
 
@@ -250,7 +449,9 @@ export default function ForgotPasswordPage() {
 
           body: JSON.stringify({
             email,
+
             resetToken,
+
             newPassword,
           }),
         },
@@ -261,19 +462,57 @@ export default function ForgotPasswordPage() {
         .catch(() => null)) as ApiResponse | null
 
       if (!response.ok) {
-        setError(getMessage(data?.message, '비밀번호 재설정에 실패했습니다.'))
+        /*
+         * 기존 비밀번호와 동일한 경우,
+         * 재설정 인증 정보 만료,
+         * 유효하지 않은 인증 토큰 등의 오류를 번역한다.
+         */
+        setApiError('Password reset failed:', response, data, 'resetFailed')
 
         return
       }
 
-      window.alert(getMessage(data?.message, '비밀번호가 재설정되었습니다.'))
+      /*
+       * 비밀번호 재설정 완료 후
+       * 더 이상 필요하지 않은 민감한 정보를 초기화한다.
+       */
+      resetVerificationState()
+
+      window.alert(t('messages.resetComplete'))
 
       router.replace('/login')
-    } catch {
-      setError('서버에 연결할 수 없습니다.')
+    } catch (err) {
+      console.error('Password reset request error:', err)
+
+      setLocalError('serverConnection')
     } finally {
       setLoading(false)
     }
+  }
+
+  /*
+   * 인증 정보가 만료되었거나 유효하지 않은 경우
+   * 이메일 인증부터 다시 시작할 수 있도록 한다.
+   */
+  const currentErrorCode = getApiErrorCode(error?.apiData)
+
+  const requiresReverification =
+    currentErrorCode === 'AUTH_PASSWORD_RESET_REQUIRED' ||
+    currentErrorCode === 'AUTH_PASSWORD_RESET_INCOMPLETE' ||
+    currentErrorCode === 'AUTH_PASSWORD_RESET_EXPIRED' ||
+    currentErrorCode === 'AUTH_PASSWORD_RESET_INVALID' ||
+    error?.fallbackKey === 'verificationRequired'
+
+  function restartVerification() {
+    if (loading) {
+      return
+    }
+
+    resetVerificationState()
+
+    resetMessages()
+
+    setStep('EMAIL')
   }
 
   return (
@@ -283,7 +522,7 @@ export default function ForgotPasswordPage() {
           href="/login"
           className="mb-6 inline-block text-sm font-semibold text-sky-600 hover:text-sky-700"
         >
-          ← 로그인으로
+          ← {t('backLogin')}
         </Link>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
@@ -292,13 +531,14 @@ export default function ForgotPasswordPage() {
           </p>
 
           <h1 className="mt-3 text-3xl font-bold text-slate-900">
-            비밀번호 찾기
+            {t('title')}
           </h1>
 
           <p className="mt-2 text-sm leading-6 text-slate-600">
-            가입한 이메일을 인증한 뒤 새 비밀번호를 설정할 수 있습니다.
+            {t('description')}
           </p>
 
+          {/* 비밀번호 재설정 진행 단계 */}
           <div className="mt-6 flex items-center gap-2">
             <div
               className={`h-2 flex-1 rounded-full ${
@@ -323,6 +563,7 @@ export default function ForgotPasswordPage() {
             />
           </div>
 
+          {/* 1단계: 이메일 입력 */}
           {step === 'EMAIL' && (
             <form onSubmit={sendCode} className="mt-8 space-y-5">
               <div>
@@ -330,7 +571,7 @@ export default function ForgotPasswordPage() {
                   htmlFor="resetEmail"
                   className="mb-2 block text-sm font-bold text-slate-800"
                 >
-                  이메일
+                  {t('fields.email')}
                 </label>
 
                 <input
@@ -346,9 +587,12 @@ export default function ForgotPasswordPage() {
                 />
               </div>
 
-              {error && (
-                <div className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-                  {error}
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+                >
+                  {errorMessage}
                 </div>
               )}
 
@@ -357,17 +601,20 @@ export default function ForgotPasswordPage() {
                 disabled={loading}
                 className="w-full rounded-xl bg-sky-600 px-4 py-3 font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                {loading ? '인증번호 요청 중...' : '인증번호 받기'}
+                {loading ? t('actions.sendingCode') : t('actions.sendCode')}
               </button>
             </form>
           )}
 
+          {/* 2단계: 인증번호 입력 */}
           {step === 'CODE' && (
             <form onSubmit={verifyCode} className="mt-8 space-y-5">
               <div className="rounded-xl bg-sky-50 px-4 py-3 text-sm leading-6 text-sky-800">
                 <span className="font-bold">{email}</span>
+
                 <br />
-                입력한 이메일이 가입된 계정이라면 인증번호가 전송됩니다.
+
+                {t('messages.codeSent')}
               </div>
 
               <div>
@@ -375,7 +622,7 @@ export default function ForgotPasswordPage() {
                   htmlFor="resetCode"
                   className="mb-2 block text-sm font-bold text-slate-800"
                 >
-                  인증번호
+                  {t('fields.code')}
                 </label>
 
                 <input
@@ -390,20 +637,26 @@ export default function ForgotPasswordPage() {
                   required
                   disabled={loading}
                   autoComplete="one-time-code"
-                  placeholder="6자리 인증번호"
+                  placeholder={t('fields.codePlaceholder')}
                   className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-center text-xl font-bold tracking-[0.35em] text-slate-900 caret-sky-600 outline-none transition placeholder:text-sm placeholder:font-medium placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:bg-slate-100"
                 />
               </div>
 
               {message && (
-                <div className="rounded-xl bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
-                  {message}
+                <div
+                  role="status"
+                  className="rounded-xl bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700"
+                >
+                  {t(`messages.${message}`)}
                 </div>
               )}
 
-              {error && (
-                <div className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-                  {error}
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+                >
+                  {errorMessage}
                 </div>
               )}
 
@@ -412,7 +665,7 @@ export default function ForgotPasswordPage() {
                 disabled={loading}
                 className="w-full rounded-xl bg-sky-600 px-4 py-3 font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                {loading ? '확인 중...' : '인증번호 확인'}
+                {loading ? t('actions.verifyingCode') : t('actions.verifyCode')}
               </button>
 
               <div className="flex gap-2">
@@ -422,31 +675,30 @@ export default function ForgotPasswordPage() {
                   onClick={resendCode}
                   className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  인증번호 재발송
+                  {t('actions.resendCode')}
                 </button>
 
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={() => {
-                    setStep('EMAIL')
-                    setCode('')
-                    setError('')
-                    setMessage('')
-                  }}
+                  onClick={restartVerification}
                   className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  이메일 변경
+                  {t('actions.changeEmail')}
                 </button>
               </div>
             </form>
           )}
 
+          {/* 3단계: 새 비밀번호 설정 */}
           {step === 'PASSWORD' && (
             <form onSubmit={resetPassword} className="mt-8 space-y-5">
               <div className="rounded-xl bg-emerald-50 px-4 py-3 text-sm leading-6 text-emerald-700">
-                이메일 인증이 완료되었습니다.
-                <br />새 비밀번호를 설정해주세요.
+                {t('messages.emailVerified')}
+
+                <br />
+
+                {t('messages.setNewPassword')}
               </div>
 
               <div>
@@ -454,7 +706,7 @@ export default function ForgotPasswordPage() {
                   htmlFor="newPassword"
                   className="mb-2 block text-sm font-bold text-slate-800"
                 >
-                  새 비밀번호
+                  {t('fields.newPassword')}
                 </label>
 
                 <input
@@ -463,16 +715,16 @@ export default function ForgotPasswordPage() {
                   value={newPassword}
                   onChange={(event) => setNewPassword(event.target.value)}
                   required
-                  disabled={loading}
+                  disabled={loading || requiresReverification}
                   minLength={8}
                   maxLength={64}
                   autoComplete="new-password"
-                  placeholder="새 비밀번호"
+                  placeholder={t('fields.newPassword')}
                   className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 font-medium text-slate-900 caret-sky-600 outline-none transition placeholder:text-slate-400 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:bg-slate-100"
                 />
 
                 <p className="mt-2 text-xs text-slate-500">
-                  비밀번호는 8자 이상 64자 이하로 입력해주세요.
+                  {t('fields.passwordHint')}
                 </p>
               </div>
 
@@ -481,7 +733,7 @@ export default function ForgotPasswordPage() {
                   htmlFor="newPasswordConfirm"
                   className="mb-2 block text-sm font-bold text-slate-800"
                 >
-                  새 비밀번호 확인
+                  {t('fields.newPasswordConfirm')}
                 </label>
 
                 <input
@@ -492,28 +744,44 @@ export default function ForgotPasswordPage() {
                     setNewPasswordConfirm(event.target.value)
                   }
                   required
-                  disabled={loading}
+                  disabled={loading || requiresReverification}
                   minLength={8}
                   maxLength={64}
                   autoComplete="new-password"
-                  placeholder="새 비밀번호 다시 입력"
+                  placeholder={t('fields.newPasswordConfirmPlaceholder')}
                   className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 font-medium text-slate-900 caret-sky-600 outline-none transition placeholder:text-slate-400 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:bg-slate-100"
                 />
               </div>
 
-              {error && (
-                <div className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-                  {error}
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+                >
+                  {errorMessage}
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full rounded-xl bg-sky-600 px-4 py-3 font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-              >
-                {loading ? '비밀번호 변경 중...' : '새 비밀번호 설정'}
-              </button>
+              {requiresReverification ? (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={restartVerification}
+                  className="w-full rounded-xl bg-sky-600 px-4 py-3 font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {t('actions.sendCode')}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full rounded-xl bg-sky-600 px-4 py-3 font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {loading
+                    ? t('actions.resettingPassword')
+                    : t('actions.resetPassword')}
+                </button>
+              )}
             </form>
           )}
         </div>

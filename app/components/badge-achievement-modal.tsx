@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { useEffect, useId, useRef, useState } from 'react'
+import { useTranslations, useLocale } from 'next-intl'
 
 import { API_BASE_URL } from '../lib/api'
 
@@ -28,6 +29,8 @@ type BadgeShape =
 
 type BadgeCenterType = 'IMAGE' | 'ICON'
 
+type ContentLocale = 'ko' | 'en' | 'ja' | 'zh-CN'
+
 type UserBadgeItem = {
   id: number
   challengeId: number
@@ -38,6 +41,7 @@ type UserBadgeItem = {
   challenge: {
     id: number
     title: string
+    originalTitle?: string
     status: string
   }
 
@@ -55,8 +59,26 @@ type UserBadgeItem = {
     imagePositionX: number
     imagePositionY: number
     icon: string | null
+
+    /*
+     * 현재 선택 언어에 맞는
+     * 배지 이름 및 설명
+     */
     name: string
     description: string | null
+
+    /*
+     * 실제 지급된 BadgeVersion의
+     * 한국어 원본 이름 및 설명
+     */
+    originalName?: string
+    originalDescription?: string | null
+
+    locale?: ContentLocale
+
+    hasTranslatedName?: boolean
+    hasTranslatedDescription?: boolean
+
     createdAt: string
 
     ownershipCount: number
@@ -79,9 +101,14 @@ type BadgeAchievementModalProps = {
   onClose: () => void
 }
 
+type BadgeLoadError = 'loadFailed' | 'badgeNotFound' | 'loadError' | ''
+
 /*
  * 이번 인증에서 실제로 신규 배지를
  * 획득했는지 확인한다.
+ *
+ * 단순히 Challenge 완료 상태라는 이유로
+ * 축하 팝업을 다시 표시하지 않는다.
  */
 export function hasNewBadgeAward(
   completion: ChallengeCompletionResult | null | undefined,
@@ -94,6 +121,28 @@ export function hasNewBadgeAward(
     completion.badgeAwarded === true &&
     typeof completion.userBadgeId === 'number' &&
     typeof completion.badgeVersionId === 'number'
+  )
+}
+
+/*
+ * 한국어 원본 이름을 함께 표시할지 확인한다.
+ *
+ * 한국어 화면에서는 원본 이름을 중복 표시하지 않는다.
+ *
+ * 외국어 화면에서도 번역이 없거나
+ * 번역된 이름과 한국어 원본이 같은 경우
+ * 한 번만 표시한다.
+ */
+function shouldShowOriginalName(badge: UserBadgeItem['badge'], locale: string) {
+  const originalName = badge.originalName?.trim()
+
+  const displayedName = badge.name.trim()
+
+  return (
+    locale !== 'ko' &&
+    badge.hasTranslatedName === true &&
+    Boolean(originalName) &&
+    originalName !== displayedName
   )
 }
 
@@ -146,8 +195,13 @@ function getBadgeIcon(icon: string | null) {
 
 /*
  * 실제 지급된 BadgeVersion 렌더링
+ *
+ * 배지 디자인 및 이미지 변환 설정은
+ * 기존 지급 버전 정보를 그대로 사용한다.
  */
 function BadgeVisual({ badge }: { badge: UserBadgeItem['badge'] }) {
+  const t = useTranslations('BadgeCabinet')
+
   const uniqueId = useId()
 
   const clipId = `achievement-badge-${uniqueId.replace(/[^a-zA-Z0-9_-]/g, '')}`
@@ -170,7 +224,10 @@ function BadgeVisual({ badge }: { badge: UserBadgeItem['badge'] }) {
         viewBox="0 0 200 200"
         className="h-full w-full drop-shadow-xl"
         role="img"
-        aria-label={`${badge.name} 배지`}
+        aria-label={t('badge.imageLabel', {
+          name: badge.name,
+          shape: t(`shapes.${badge.shape}`),
+        })}
       >
         <defs>
           <clipPath id={clipId}>
@@ -276,6 +333,17 @@ export default function BadgeAchievementModal({
   accessToken,
   onClose,
 }: BadgeAchievementModalProps) {
+  const t = useTranslations('BadgeAchievement')
+
+  const cabinetT = useTranslations('BadgeCabinet')
+
+  const myT = useTranslations('My')
+
+  /*
+   * 현재 선택된 사이트 언어
+   */
+  const locale = useLocale()
+
   const dialogRef = useRef<HTMLDialogElement | null>(null)
 
   const titleId = useId()
@@ -284,9 +352,28 @@ export default function BadgeAchievementModal({
 
   const [loading, setLoading] = useState(true)
 
-  const [error, setError] = useState('')
+  const [error, setError] = useState<BadgeLoadError>('')
 
   const [retryCount, setRetryCount] = useState(0)
+
+  /*
+   * 현재 배지 데이터가 조회된 언어.
+   *
+   * 선택 언어가 변경되었을 때
+   * 이전 언어의 배지 이름이 잠시 나타나는 것을
+   * 방지하기 위해 사용한다.
+   */
+  const [loadedLocale, setLoadedLocale] = useState<string | null>(null)
+
+  /*
+   * 데이터가 조회된 배지 식별 정보.
+   *
+   * 다른 배지가 전달되는 경우
+   * 이전 배지 데이터를 표시하지 않는다.
+   */
+  const [loadedTarget, setLoadedTarget] = useState<string | null>(null)
+
+  const targetKey = `${userBadgeId}-${badgeVersionId}`
 
   /*
    * 네이티브 dialog를 사용하여
@@ -311,6 +398,21 @@ export default function BadgeAchievementModal({
    *
    * UserBadge ID와 BadgeVersion ID를 모두 비교하여
    * 정확히 이번에 지급된 배지만 표시한다.
+   *
+   * 현재 선택 언어를 locale 파라미터로 전달한다.
+   *
+   * 예:
+   *
+   * /user-badges/me?locale=ko
+   * /user-badges/me?locale=en
+   * /user-badges/me?locale=ja
+   * /user-badges/me?locale=zh-CN
+   *
+   * 실제로 획득한 BadgeVersion에 저장된
+   * 번역을 사용한다.
+   *
+   * 해당 언어의 번역이 없는 경우
+   * 백엔드에서 한국어 원본을 반환한다.
    */
   useEffect(() => {
     const controller = new AbortController()
@@ -322,39 +424,77 @@ export default function BadgeAchievementModal({
       setError('')
       setItem(null)
 
+      setLoadedLocale(null)
+      setLoadedTarget(null)
+
       try {
-        const response = await fetch(`${API_BASE_URL}/user-badges/me`, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
+        const response = await fetch(
+          `${API_BASE_URL}/user-badges/me?locale=${encodeURIComponent(locale)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+
+            cache: 'no-store',
+
+            signal: controller.signal,
           },
-
-          cache: 'no-store',
-
-          signal: controller.signal,
-        })
+        )
 
         const data = (await response
           .json()
           .catch(() => null)) as UserBadgesResponse | null
 
-        if (!response.ok) {
-          throw new Error(
-            data?.message ?? '획득한 배지 정보를 불러오지 못했습니다.',
-          )
+        if (disposed || controller.signal.aborted) {
+          return
         }
 
-        const badges = Array.isArray(data?.badges) ? data.badges : []
+        if (!response.ok) {
+          console.error('Awarded badge load error:', data?.message)
 
+          setError('loadFailed')
+
+          return
+        }
+
+        /*
+         * 잘못된 API 응답을
+         * 정상적인 빈 배지 목록으로 처리하지 않는다.
+         */
+        if (!Array.isArray(data?.badges)) {
+          setError('loadFailed')
+
+          return
+        }
+
+        const badges = data.badges
+
+        /*
+         * 실제 이번 인증에서 지급된
+         * UserBadge와 BadgeVersion을 모두 검사한다.
+         */
         const awardedBadge = badges.find(
           (badge) =>
             badge.id === userBadgeId && badge.badgeVersionId === badgeVersionId,
         )
 
         if (!awardedBadge) {
-          throw new Error('획득한 배지 정보를 확인하지 못했습니다.')
+          setError('badgeNotFound')
+
+          return
         }
 
-        if (!disposed) {
+        /*
+         * 실제 지급 버전 정보와
+         * 응답의 배지 버전이 일치하는지 추가 확인한다.
+         */
+        if (!awardedBadge.badge || awardedBadge.badge.id !== badgeVersionId) {
+          setError('badgeNotFound')
+
+          return
+        }
+
+        if (!disposed && !controller.signal.aborted) {
           setItem(awardedBadge)
         }
       } catch (err) {
@@ -362,13 +502,14 @@ export default function BadgeAchievementModal({
           return
         }
 
-        setError(
-          err instanceof Error
-            ? err.message
-            : '배지 정보를 불러오는 중 오류가 발생했습니다.',
-        )
+        console.error('Badge achievement error:', err)
+
+        setError('loadError')
       } finally {
-        if (!disposed) {
+        if (!disposed && !controller.signal.aborted) {
+          setLoadedLocale(locale)
+          setLoadedTarget(targetKey)
+
           setLoading(false)
         }
       }
@@ -378,12 +519,24 @@ export default function BadgeAchievementModal({
 
     return () => {
       disposed = true
+
       controller.abort()
     }
-  }, [accessToken, userBadgeId, badgeVersionId, retryCount])
+  }, [accessToken, userBadgeId, badgeVersionId, retryCount, locale, targetKey])
 
-  const difficulty = item
-    ? Math.min(5, Math.max(0, Math.floor(item.badge.difficulty)))
+  /*
+   * 요청한 언어 및 배지 정보가
+   * 현재 화면과 일치할 때만 표시한다.
+   */
+  const displayLoading =
+    loading || loadedLocale !== locale || loadedTarget !== targetKey
+
+  const displayItem = displayLoading ? null : item
+
+  const displayError = displayLoading ? '' : error
+
+  const difficulty = displayItem
+    ? Math.min(5, Math.max(0, Math.floor(displayItem.badge.difficulty)))
     : 0
 
   return (
@@ -402,7 +555,7 @@ export default function BadgeAchievementModal({
           type="button"
           autoFocus
           onClick={onClose}
-          aria-label="배지 획득 팝업 닫기"
+          aria-label={t('closeLabel')}
           className="absolute right-4 top-4 z-30 flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white/90 text-2xl font-bold text-slate-500 shadow-sm transition hover:bg-slate-100 hover:text-slate-900"
         >
           ×
@@ -414,27 +567,27 @@ export default function BadgeAchievementModal({
 
           <div className="absolute -right-20 top-20 h-48 w-48 rounded-full bg-cyan-200/40 blur-2xl" />
 
-          {item && <CelebrationConfetti />}
+          {displayItem && <CelebrationConfetti />}
 
           <div className="relative z-10">
             <p className="text-xs font-black tracking-[0.22em] text-sky-600 sm:text-sm">
-              CHALLENGE COMPLETED!
+              {t('eyebrow')}
             </p>
 
             <h2
               id={titleId}
               className="mt-3 text-2xl font-black tracking-tight text-slate-900 sm:text-3xl"
             >
-              새로운 배지를 획득했어요!
+              {t('title')}
             </h2>
 
             <p className="mt-3 text-sm leading-6 text-slate-500">
-              모든 Mission을 완료하신 것을 축하합니다.
+              {t('description')}
             </p>
           </div>
 
           {/* 배지 로딩 */}
-          {loading && (
+          {displayLoading && (
             <div
               role="status"
               className="relative flex min-h-64 flex-col items-center justify-center"
@@ -442,13 +595,13 @@ export default function BadgeAchievementModal({
               <div className="h-12 w-12 animate-spin rounded-full border-4 border-sky-200 border-t-sky-600 motion-reduce:animate-none" />
 
               <p className="mt-5 text-sm font-bold text-slate-500">
-                획득한 배지를 불러오는 중...
+                {t('loading')}
               </p>
             </div>
           )}
 
           {/* 실제 획득 배지 */}
-          {!loading && item && (
+          {!displayLoading && displayItem && (
             <div className="relative mt-5 flex min-h-64 items-center justify-center">
               {/* 배지 뒤쪽 빛 효과 */}
               <div
@@ -494,24 +647,52 @@ export default function BadgeAchievementModal({
               </span>
 
               <div className="achievement-badge-enter relative z-10">
-                <BadgeVisual badge={item.badge} />
+                <BadgeVisual badge={displayItem.badge} />
               </div>
             </div>
           )}
 
           {/* 배지 이름 및 난이도 */}
-          {!loading && item && (
+          {!displayLoading && displayItem && (
             <div className="achievement-text-enter relative z-10 mt-3">
               <p className="text-xs font-black tracking-[0.2em] text-sky-500">
-                NEW BADGE
+                {t('newBadge')}
               </p>
 
-              <h3 className="mt-2 wrap-break-words text-2xl font-black text-slate-900 sm:text-3xl">
-                {item.badge.name}
+              {/*
+               * 현재 언어에 맞는 배지 이름.
+               *
+               * 실제 지급받은 BadgeVersion의
+               * 번역을 표시한다.
+               */}
+              <h3 className="mt-2 wrap-break-word text-2xl font-black text-slate-900 sm:text-3xl">
+                {displayItem.badge.name}
               </h3>
 
+              {/*
+               * 한국어 원본 배지 이름 병기.
+               *
+               * 외국어 화면에서만 표시하며
+               * 번역된 이름과 원본 이름이 같으면
+               * 중복 표시하지 않는다.
+               *
+               * 배지 장식장 및 기관 미리보기와
+               * 동일한 글자 색상을 적용한다.
+               */}
+              {shouldShowOriginalName(displayItem.badge, locale) && (
+                <p
+                  lang="ko"
+                  className="mt-2 wrap-break-word text-sm font-medium text-slate-700"
+                >
+                  {displayItem.badge.originalName}
+                </p>
+              )}
+
+              {/* 배지 난이도 */}
               <div
-                aria-label={`난이도 ${difficulty}점`}
+                aria-label={cabinetT('badge.difficultyLabel', {
+                  difficulty,
+                })}
                 className="mt-3 flex items-center justify-center gap-1 text-2xl"
               >
                 {Array.from({ length: 5 }, (_, index) => (
@@ -526,42 +707,51 @@ export default function BadgeAchievementModal({
                 ))}
               </div>
 
-              <p className="mt-3 text-sm font-bold text-slate-500">
-                {item.challenge.title}
+              {/*
+               * 현재 선택 언어의 Challenge 제목
+               */}
+              <p className="mt-3 wrap-break-word text-sm font-bold text-slate-500">
+                {displayItem.challenge.title}
               </p>
 
-              {item.badge.description && (
-                <p className="mx-auto mt-3 max-w-sm whitespace-pre-wrap wrap-break-words text-sm leading-6 text-slate-600">
-                  {item.badge.description}
+              {/*
+               * 현재 선택 언어의 배지 설명.
+               *
+               * 번역이 없다면 백엔드에서
+               * 반환한 한국어 원본을 표시한다.
+               */}
+              {displayItem.badge.description && (
+                <p className="mx-auto mt-3 max-w-sm whitespace-pre-wrap wrap-break-word text-sm leading-6 text-slate-600">
+                  {displayItem.badge.description}
                 </p>
               )}
             </div>
           )}
 
           {/* 배지 조회 실패 */}
-          {!loading && error && (
+          {!displayLoading && displayError && (
             <div
               role="alert"
               className="relative mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-5"
             >
               <div className="text-4xl">🏅</div>
 
-              <p className="mt-3 font-bold text-amber-800">
-                배지는 정상적으로 지급되었습니다.
-              </p>
+              <p className="mt-3 font-bold text-amber-800">{t('awarded')}</p>
 
               <p className="mt-2 text-sm leading-6 text-amber-700">
-                현재 배지 디자인 정보를 불러오지 못했습니다.
+                {t('designLoadFailed')}
               </p>
 
-              <p className="mt-2 text-xs text-amber-600">{error}</p>
+              <p className="mt-2 text-xs text-amber-600">
+                {t(`errors.${displayError}`)}
+              </p>
 
               <button
                 type="button"
                 onClick={() => setRetryCount((current) => current + 1)}
                 className="mt-4 rounded-xl border border-amber-300 bg-white px-5 py-2.5 text-sm font-bold text-amber-800 transition hover:bg-amber-100"
               >
-                다시 불러오기
+                {t('retry')}
               </button>
             </div>
           )}
@@ -577,9 +767,7 @@ export default function BadgeAchievementModal({
               ✓
             </span>
 
-            <p className="text-sm font-bold text-sky-700">
-              내 배지 장식장에 추가되었습니다.
-            </p>
+            <p className="text-sm font-bold text-sky-700">{t('saved')}</p>
           </div>
 
           <Link
@@ -589,7 +777,7 @@ export default function BadgeAchievementModal({
           >
             <span aria-hidden="true">🏅</span>
 
-            <span>내 배지 장식장 보기</span>
+            <span>{myT('badge.view')}</span>
 
             <span aria-hidden="true">→</span>
           </Link>
@@ -599,7 +787,7 @@ export default function BadgeAchievementModal({
             onClick={onClose}
             className="mt-3 w-full rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-sm font-bold text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
           >
-            계속 둘러보기
+            {t('continueExploring')}
           </button>
         </div>
       </div>

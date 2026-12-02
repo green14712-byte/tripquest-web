@@ -8,6 +8,12 @@ import { useTranslations } from 'next-intl'
 import { API_BASE_URL } from '../lib/api'
 import { supabase } from '../lib/supabase'
 
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  translateApiError,
+} from '../lib/api-error'
+
 type LoginResponse = {
   accessToken?: string
 
@@ -20,25 +26,83 @@ type LoginResponse = {
     institutionId: number | null
   }
 
-  message?: string
+  statusCode?: number
+
+  code?: string
+
+  message?: string | string[]
+
+  error?: string
+}
+
+/*
+ * 로그인 페이지 자체에서 사용하는 오류 번역 키
+ */
+type LoginErrorKey =
+  | 'errors.loginFailed'
+  | 'errors.invalidResponse'
+  | 'errors.serverConnection'
+  | 'errors.googleLoginFailed'
+  | 'errors.googleLoginError'
+
+/*
+ * 오류 메시지 대신 오류 정보를 저장한다.
+ *
+ * 언어를 변경하더라도 현재 표시 중인 오류 메시지를
+ * 새로운 언어로 다시 번역할 수 있다.
+ */
+type LoginErrorState = {
+  fallbackKey: LoginErrorKey
+
+  apiData?: unknown
 }
 
 export default function LoginPage() {
   const router = useRouter()
+
   const t = useTranslations('Login')
 
+  const apiErrorT = useTranslations('ApiErrors')
+
   const [email, setEmail] = useState('')
+
   const [password, setPassword] = useState('')
 
   const [loading, setLoading] = useState(false)
+
   const [googleLoading, setGoogleLoading] = useState(false)
 
-  const [error, setError] = useState('')
+  const [error, setError] = useState<LoginErrorState | null>(null)
 
+  /*
+   * 현재 오류 상태를 선택된 언어에 맞게 번역한다.
+   *
+   * Backend 오류 코드가 있는 경우:
+   * ApiErrors의 해당 오류 메시지 사용
+   *
+   * 오류 코드가 없거나 등록되지 않은 경우:
+   * Login의 기본 오류 메시지 사용
+   */
+  const errorMessage = error
+    ? translateApiError(error.apiData, apiErrorT, t(error.fallbackKey))
+    : ''
+
+  /*
+   * 이메일 및 비밀번호 로그인
+   */
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    setError('')
+    /*
+     * 일반 로그인 또는 Google 로그인 처리 중에는
+     * 중복 요청을 방지한다.
+     */
+    if (loading || googleLoading) {
+      return
+    }
+
+    setError(null)
+
     setLoading(true)
 
     try {
@@ -55,15 +119,52 @@ export default function LoginPage() {
         }),
       })
 
-      const data = (await response.json()) as LoginResponse
+      /*
+       * Backend가 JSON이 아닌 응답을 반환하는 경우에도
+       * 오류 처리 과정이 중단되지 않도록 한다.
+       */
+      const data = (await response
+        .json()
+        .catch(() => null)) as LoginResponse | null
 
+      /*
+       * Backend 로그인 실패 응답 처리
+       */
       if (!response.ok) {
-        setError(data.message ?? t('errors.loginFailed'))
+        /*
+         * 오류 원인은 개발자 콘솔에서 확인할 수 있도록 한다.
+         *
+         * 사용자 화면에서는 서버의 한국어 원문 대신
+         * 현재 언어에 맞는 오류 메시지를 표시한다.
+         */
+        console.error('Login API error:', {
+          statusCode: response.status,
+
+          code: getApiErrorCode(data),
+
+          message: getApiErrorMessage(data),
+        })
+
+        setError({
+          fallbackKey: 'errors.loginFailed',
+
+          apiData: data,
+        })
+
         return
       }
 
-      if (!data.accessToken || !data.user) {
-        setError(t('errors.invalidResponse'))
+      /*
+       * Backend 로그인 응답 확인
+       *
+       * accessToken과 사용자 정보가 모두 존재해야
+       * 로그인을 완료한다.
+       */
+      if (!data?.accessToken || !data.user) {
+        setError({
+          fallbackKey: 'errors.invalidResponse',
+        })
+
         return
       }
 
@@ -77,15 +178,27 @@ export default function LoginPage() {
       sessionStorage.setItem('user', JSON.stringify(data.user))
 
       router.push('/')
-    } catch {
-      setError(t('errors.serverConnection'))
+    } catch (err) {
+      console.error('Login request failed:', err)
+
+      setError({
+        fallbackKey: 'errors.serverConnection',
+      })
     } finally {
       setLoading(false)
     }
   }
 
+  /*
+   * Google 간편 로그인
+   */
   async function handleGoogleLogin() {
-    setError('')
+    if (loading || googleLoading) {
+      return
+    }
+
+    setError(null)
+
     setGoogleLoading(true)
 
     try {
@@ -100,10 +213,23 @@ export default function LoginPage() {
       })
 
       if (googleError) {
-        setError(googleError.message || t('errors.googleLoginFailed'))
+        /*
+         * Supabase에서 반환하는 오류 메시지는
+         * 서비스의 공통 오류 코드와 별개이므로
+         * 기존 Login 번역 항목을 사용한다.
+         */
+        console.error('Google login start failed:', googleError.message)
+
+        setError({
+          fallbackKey: 'errors.googleLoginFailed',
+        })
       }
-    } catch {
-      setError(t('errors.googleLoginError'))
+    } catch (err) {
+      console.error('Google login processing error:', err)
+
+      setError({
+        fallbackKey: 'errors.googleLoginError',
+      })
     } finally {
       setGoogleLoading(false)
     }
@@ -182,9 +308,12 @@ export default function LoginPage() {
               </div>
             </div>
 
-            {error && (
-              <div className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-                {error}
+            {errorMessage && (
+              <div
+                role="alert"
+                className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+              >
+                {errorMessage}
               </div>
             )}
 

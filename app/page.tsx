@@ -30,11 +30,29 @@ type ChallengesResponse = {
   challenges: Challenge[]
 }
 
-async function getChallenges(): Promise<Challenge[]> {
+/*
+ * 현재 선택한 언어에 맞춰
+ * Challenge 목록을 조회한다.
+ *
+ * ko: 한국어 원본
+ * en: 영어 번역
+ * ja: 일본어 번역
+ * zh-CN: 중국어 번역
+ *
+ * 번역 우선순위는 Backend에서 처리한다.
+ *
+ * 1. 기관 직접 번역(MANUAL)
+ * 2. 최신 자동 번역(AUTO)
+ * 3. 한국어 원본
+ */
+async function getChallenges(locale: string): Promise<Challenge[]> {
   try {
-    const response = await fetch(`${API_BASE_URL}/challenges`, {
-      cache: 'no-store',
-    })
+    const response = await fetch(
+      `${API_BASE_URL}/challenges?locale=${encodeURIComponent(locale)}`,
+      {
+        cache: 'no-store',
+      },
+    )
 
     if (!response.ok) {
       return []
@@ -76,6 +94,9 @@ async function getChallenges(): Promise<Challenge[]> {
   }
 }
 
+/*
+ * 날짜 표시 언어
+ */
 function getDateLocale(locale: string) {
   switch (locale) {
     case 'en':
@@ -109,11 +130,23 @@ function formatDate(
 }
 
 export default async function Home() {
-  const challenges = await getChallenges()
-
+  /*
+   * 현재 사이트에서 선택한 언어를 먼저 조회한다.
+   */
   const locale = await getLocale()
-  const t = await getTranslations('Home')
 
+  /*
+   * 선택한 언어의 Challenge 콘텐츠와
+   * 홈 화면 UI 번역을 함께 조회한다.
+   */
+  const [challenges, t] = await Promise.all([
+    getChallenges(locale),
+    getTranslations('Home'),
+  ])
+
+  /*
+   * Challenge 운영 상태 번역
+   */
   function getStatusLabel(status: string) {
     switch (status) {
       case 'ACTIVE':
@@ -222,10 +255,12 @@ export default async function Home() {
                       <div className="absolute inset-0 bg-linear-to-t from-black/35 via-transparent to-transparent" />
                     )}
 
+                    {/* 선택 언어의 Challenge 지역 */}
                     <span className="absolute left-4 top-4 rounded-full bg-white/90 px-3 py-1.5 text-xs font-bold text-sky-700 shadow-sm backdrop-blur">
                       📍 {challenge.region ?? t('card.undecidedRegion')}
                     </span>
 
+                    {/* Challenge 운영 상태 */}
                     <span className="absolute right-4 top-4 rounded-full bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
                       {getStatusLabel(challenge.status)}
                     </span>
@@ -240,9 +275,11 @@ export default async function Home() {
                     </p>
 
                     {/*
-                      기관이 작성한 동적 데이터이므로
-                      현재 단계에서는 원문 그대로 표시한다.
-                    */}
+                     * Backend에서 현재 선택한 언어의
+                     * 번역된 Challenge 제목을 반환한다.
+                     *
+                     * 번역이 없으면 한국어 원본이 반환된다.
+                     */}
                     <h3 className="mt-2 line-clamp-2 text-xl font-black text-slate-900">
                       {challenge.title}
                     </h3>
@@ -256,10 +293,12 @@ export default async function Home() {
                       />
                     </div>
 
+                    {/* 선택 언어의 Challenge 설명 */}
                     <p className="mt-3 line-clamp-3 min-h-18 text-sm leading-6 text-slate-600">
                       {challenge.description ?? t('card.noDescription')}
                     </p>
 
+                    {/* Challenge 운영 기간 */}
                     <div className="mt-5 rounded-2xl bg-slate-50 p-4">
                       <div className="space-y-2 text-sm text-slate-500">
                         <div className="flex items-center justify-between gap-3">
@@ -293,6 +332,7 @@ export default async function Home() {
                     </div>
                   </div>
 
+                  {/* Challenge 상세 페이지 이동 */}
                   <Link
                     href={`/challenges/${challenge.id}`}
                     className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 font-bold text-white transition hover:bg-sky-700"

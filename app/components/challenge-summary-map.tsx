@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslations, useFormatter } from 'next-intl'
 
 import type { Map as LeafletMap, Marker, Polyline } from 'leaflet'
 
@@ -35,11 +36,18 @@ type MapboxDirectionsResponse = {
   }>
 }
 
+type RouteMessage =
+  | 'singleMission'
+  | 'routeFailed'
+  | 'tokenMissing'
+  | 'tooManyMissions'
+  | ''
+
 type RouteSummary = {
   distanceMeters: number | null
   durationSeconds: number | null
   actualRoute: boolean
-  message: string
+  message: RouteMessage
 }
 
 export default function ChallengeSummaryMap({
@@ -47,6 +55,12 @@ export default function ChallengeSummaryMap({
   completedMissionIds = [],
   routeMode,
 }: ChallengeSummaryMapProps) {
+  const t = useTranslations('ChallengeSummaryMap')
+
+  const detailT = useTranslations('ChallengeDetail')
+
+  const format = useFormatter()
+
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   const mapRef = useRef<LeafletMap | null>(null)
@@ -91,6 +105,79 @@ export default function ChallengeSummaryMap({
     .sort((a, b) => a - b)
     .join(',')
 
+  /*
+   * 화면에 표시할 이동수단 이름
+   *
+   * ChallengeDetail 번역 항목을 재사용한다.
+   */
+  function getRouteModeLabel(mode: ChallengeRouteMode) {
+    switch (mode) {
+      case 'CYCLING':
+        return detailT('cycling')
+
+      case 'DRIVING':
+        return detailT('driving')
+
+      case 'WALKING':
+      default:
+        return detailT('walking')
+    }
+  }
+
+  /*
+   * 미터 단위 거리를 사용자에게 보기 좋은 형태로 변환한다.
+   *
+   * 숫자 및 거리 단위는 현재 선택한 언어를 기준으로 표시한다.
+   */
+  function formatDistance(distanceMeters: number) {
+    if (distanceMeters < 1000) {
+      return format.number(Math.round(distanceMeters), {
+        style: 'unit',
+        unit: 'meter',
+        unitDisplay: 'short',
+        maximumFractionDigits: 0,
+      })
+    }
+
+    return format.number(distanceMeters / 1000, {
+      style: 'unit',
+      unit: 'kilometer',
+      unitDisplay: 'short',
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    })
+  }
+
+  /*
+   * 초 단위 시간을 분 / 시간으로 변환한다.
+   *
+   * 언어별 단수 및 복수 표현도 번역 파일에서 처리한다.
+   */
+  function formatDuration(durationSeconds: number) {
+    const totalMinutes = Math.max(1, Math.round(durationSeconds / 60))
+
+    if (totalMinutes < 60) {
+      return t('duration.minutes', {
+        minutes: totalMinutes,
+      })
+    }
+
+    const hours = Math.floor(totalMinutes / 60)
+
+    const minutes = totalMinutes % 60
+
+    if (minutes === 0) {
+      return t('duration.hours', {
+        hours,
+      })
+    }
+
+    return t('duration.hoursMinutes', {
+      hours,
+      minutes,
+    })
+  }
+
   useEffect(() => {
     let cancelled = false
 
@@ -114,7 +201,7 @@ export default function ChallengeSummaryMap({
       }
 
       /*
-       * 혹시 이전 Map 인스턴스가 남아 있다면 먼저 제거한다.
+       * 이전 Map 인스턴스가 남아 있다면 먼저 제거한다.
        */
       if (mapRef.current) {
         mapRef.current.remove()
@@ -148,9 +235,12 @@ export default function ChallengeSummaryMap({
        * React + Leaflet cleanup 시 발생할 수 있는
        * _leaflet_pos 오류를 방지하기 위해
        * 지도 애니메이션을 사용하지 않는다.
+       *
+       * 기본 확대/축소 컨트롤 대신
+       * 번역된 제목을 가진 컨트롤을 추가한다.
        */
       const map = L.map(containerRef.current, {
-        zoomControl: true,
+        zoomControl: false,
 
         scrollWheelZoom: false,
 
@@ -165,6 +255,36 @@ export default function ChallengeSummaryMap({
       mapRef.current = map
 
       /*
+       * 확대 / 축소 버튼 다국어 지원
+       */
+      L.control
+        .zoom({
+          position: 'topleft',
+
+          zoomInTitle: t('zoomIn'),
+
+          zoomOutTitle: t('zoomOut'),
+        })
+        .addTo(map)
+
+      /*
+       * 지도 팝업 닫기 버튼 다국어 지원
+       */
+      map.on('popupopen', (event) => {
+        const popupElement = event.popup.getElement()
+
+        const closeButton = popupElement?.querySelector(
+          '.leaflet-popup-close-button',
+        )
+
+        if (closeButton) {
+          closeButton.setAttribute('aria-label', t('closePopup'))
+
+          closeButton.setAttribute('title', t('closePopup'))
+        }
+      })
+
+      /*
        * 지도 배경은 기존처럼 OpenStreetMap을 사용한다.
        *
        * Mapbox는 실제 추천 경로를 계산하는 용도로만 사용한다.
@@ -176,7 +296,7 @@ export default function ChallengeSummaryMap({
       }).addTo(map)
 
       /*
-       * Mission이 없다면 대한민국 기본 지도만 표시한다.
+       * Mission이 없다면 기본 지도 처리
        */
       if (orderedMissions.length === 0) {
         resizeTimer = setTimeout(() => {
@@ -257,18 +377,40 @@ export default function ChallengeSummaryMap({
           popupAnchor: [0, -22],
         })
 
+        const missionNumber = index + 1
+
+        /*
+         * Mission 번호 다국어 지원
+         */
+        const missionNumberLabel = detailT('missionNumber', {
+          number: String(missionNumber).padStart(2, '0'),
+        })
+
         const marker = L.marker(position, {
           icon: markerIcon,
 
           keyboard: true,
+
+          title: missionNumberLabel,
+
+          alt: missionNumberLabel,
         }).addTo(map)
 
-        const missionNumber = index + 1
-
+        /*
+         * 완료 상태에 따른 번역 문구
+         */
         const completionText = completed
-          ? '완료한 Mission'
-          : '진행 가능한 Mission'
+          ? t('completedMission')
+          : t('availableMission')
 
+        /*
+         * 지도 Marker 팝업
+         *
+         * 기관이 작성한 제목 및 주소는 원본을 유지한다.
+         *
+         * HTML이 직접 실행되지 않도록
+         * 동적 콘텐츠와 번역 문구에 escape 처리를 적용한다.
+         */
         marker.bindPopup(`
           <div style="min-width: 180px;">
             <div
@@ -279,7 +421,7 @@ export default function ChallengeSummaryMap({
                 font-weight: 700;
               "
             >
-              MISSION ${String(missionNumber).padStart(2, '0')}
+              ${escapeHtml(missionNumberLabel)}
             </div>
 
             <div
@@ -317,7 +459,7 @@ export default function ChallengeSummaryMap({
                 font-weight: 700;
               "
             >
-              ${completionText}
+              ${escapeHtml(completionText)}
             </div>
           </div>
         `)
@@ -337,7 +479,7 @@ export default function ChallengeSummaryMap({
 
           actualRoute: false,
 
-          message: 'Mission이 1개이므로 이동 경로 계산이 필요하지 않습니다.',
+          message: 'singleMission',
         })
       }
 
@@ -353,7 +495,7 @@ export default function ChallengeSummaryMap({
             process.env.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN?.trim() ?? ''
 
           /*
-           * 아직 Mapbox 토큰을 설정하지 않았다면
+           * Mapbox 토큰을 설정하지 않았다면
            * API를 호출하지 않고 기존 직선 경로로 fallback 한다.
            */
           if (!accessToken) {
@@ -414,7 +556,7 @@ export default function ChallengeSummaryMap({
             throw new Error('ROUTE_NOT_FOUND')
           }
 
-          const coordinatesResult = route?.geometry?.coordinates
+          const coordinatesResult = route.geometry?.coordinates
 
           if (
             data.code !== 'Ok' ||
@@ -456,7 +598,8 @@ export default function ChallengeSummaryMap({
           }
 
           /*
-           * 실제 도로/보행/자전거 경로는 실선으로 표시한다.
+           * 실제 도로/보행/자전거 경로는
+           * 실선으로 표시한다.
            */
           routeLineRef.current = L.polyline(actualRoutePositions, {
             weight: 5,
@@ -498,20 +641,23 @@ export default function ChallengeSummaryMap({
             return
           }
 
-          let message =
-            '실제 경로를 불러오지 못해 Mission 위치를 직선으로 연결했습니다.'
+          /*
+           * 번역된 문자열 대신 번역 키를 저장한다.
+           *
+           * 사용자가 언어를 변경했을 때
+           * 현재 언어로 오류 메시지를 표시한다.
+           */
+          let message: RouteMessage = 'routeFailed'
 
           if (
             error instanceof Error &&
             error.message === 'MAPBOX_TOKEN_MISSING'
           ) {
-            message =
-              '경로 API가 아직 설정되지 않아 Mission 위치를 직선으로 표시하고 있습니다.'
+            message = 'tokenMissing'
           }
 
           if (error instanceof Error && error.message === 'TOO_MANY_MISSIONS') {
-            message =
-              'Mission이 25개를 초과하여 현재는 직선 추천 경로로 표시합니다.'
+            message = 'tooManyMissions'
           }
 
           setRouteSummary({
@@ -529,7 +675,7 @@ export default function ChallengeSummaryMap({
          * 실제 경로를 만들지 못했을 경우
          * 기존 직선 점선 방식으로 표시한다.
          *
-         * 따라서 Mapbox 장애나 토큰 문제가 있어도
+         * Mapbox 장애나 토큰 문제가 있어도
          * Challenge 상세 화면은 정상적으로 유지된다.
          */
         if (
@@ -636,7 +782,7 @@ export default function ChallengeSummaryMap({
         }
       }
     }
-  }, [orderedMissions, completedMissionKey, routeMode])
+  }, [orderedMissions, completedMissionKey, routeMode, t, detailT])
 
   const routeModeLabel = getRouteModeLabel(routeMode)
 
@@ -647,12 +793,10 @@ export default function ChallengeSummaryMap({
       ) : (
         <div className="flex h-80 items-center justify-center bg-slate-50 px-6 text-center">
           <div>
-            <p className="font-bold text-slate-700">
-              표시할 Mission이 없습니다.
-            </p>
+            <p className="font-bold text-slate-700">{t('emptyTitle')}</p>
 
             <p className="mt-2 text-sm leading-6 text-slate-500">
-              현재 공개된 Mission이 등록되면 추천 이동 경로가 지도에 표시됩니다.
+              {t('emptyDescription')}
             </p>
           </div>
         </div>
@@ -662,32 +806,38 @@ export default function ChallengeSummaryMap({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm font-bold text-slate-800">추천 이동 경로</p>
+              <p className="text-sm font-bold text-slate-800">
+                {t('recommendedRoute')}
+              </p>
 
+              {/* 추천 이동수단 */}
               <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-700">
                 {routeModeLabel}
               </span>
 
+              {/* 실제 경로 표시 */}
               {routeSummary.actualRoute && (
                 <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                  실제 경로
+                  {t('actualRoute')}
                 </span>
               )}
             </div>
 
+            {/* 추천 이동 순서 안내 */}
             <p className="mt-1 text-xs leading-5 text-slate-500">
-              번호는 기관이 설정한 추천 이동 순서이며 Mission은 원하는 순서대로
-              자유롭게 수행할 수 있습니다.
+              {t('routeNotice')}
             </p>
 
+            {/* 예상 이동거리 및 소요시간 */}
             {routeSummary.actualRoute &&
               (routeSummary.distanceMeters !== null ||
                 routeSummary.durationSeconds !== null) && (
                 <p className="mt-2 text-xs font-semibold text-slate-600">
                   {routeSummary.distanceMeters !== null && (
                     <>
-                      예상 이동거리{' '}
-                      {formatDistance(routeSummary.distanceMeters)}
+                      {t('estimatedDistance', {
+                        distance: formatDistance(routeSummary.distanceMeters),
+                      })}
                     </>
                   )}
 
@@ -698,22 +848,27 @@ export default function ChallengeSummaryMap({
 
                   {routeSummary.durationSeconds !== null && (
                     <>
-                      예상 소요시간{' '}
-                      {formatDuration(routeSummary.durationSeconds)}
+                      {t('estimatedDuration', {
+                        duration: formatDuration(routeSummary.durationSeconds),
+                      })}
                     </>
                   )}
                 </p>
               )}
 
+            {/* 경로 안내 및 오류 메시지 */}
             {routeSummary.message && (
               <p className="mt-2 text-xs font-semibold leading-5 text-amber-600">
-                {routeSummary.message}
+                {t(routeSummary.message)}
               </p>
             )}
           </div>
 
+          {/* 전체 Mission 개수 */}
           <span className="rounded-full bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-700">
-            총 {orderedMissions.length}개 Mission
+            {t('missionCount', {
+              count: orderedMissions.length,
+            })}
           </span>
         </div>
       </div>
@@ -737,55 +892,6 @@ function getMapboxProfile(routeMode: ChallengeRouteMode) {
     default:
       return 'mapbox/walking'
   }
-}
-
-/*
- * 화면에 표시할 이동수단 이름.
- */
-function getRouteModeLabel(routeMode: ChallengeRouteMode) {
-  switch (routeMode) {
-    case 'CYCLING':
-      return '🚲 자전거'
-
-    case 'DRIVING':
-      return '🚗 자동차'
-
-    case 'WALKING':
-    default:
-      return '🚶 도보'
-  }
-}
-
-/*
- * 미터 단위 거리를 사용자에게 보기 좋은 형태로 변환한다.
- */
-function formatDistance(distanceMeters: number) {
-  if (distanceMeters < 1000) {
-    return `${Math.round(distanceMeters)}m`
-  }
-
-  return `${(distanceMeters / 1000).toFixed(1)}km`
-}
-
-/*
- * 초 단위 시간을 분 / 시간으로 변환한다.
- */
-function formatDuration(durationSeconds: number) {
-  const totalMinutes = Math.max(1, Math.round(durationSeconds / 60))
-
-  if (totalMinutes < 60) {
-    return `약 ${totalMinutes}분`
-  }
-
-  const hours = Math.floor(totalMinutes / 60)
-
-  const minutes = totalMinutes % 60
-
-  if (minutes === 0) {
-    return `약 ${hours}시간`
-  }
-
-  return `약 ${hours}시간 ${minutes}분`
 }
 
 /*

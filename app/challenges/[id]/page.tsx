@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useTranslations, useLocale } from 'next-intl'
 import { useParams, useRouter } from 'next/navigation'
 import { ChangeEvent, useCallback, useEffect, useState } from 'react'
 
@@ -15,11 +16,27 @@ import BadgeAchievementModal, {
 
 import { API_BASE_URL } from '../../lib/api'
 
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  translateApiError,
+} from '../../lib/api-error'
+
 type VerificationMode = 'LOCATION_ONLY' | 'LOCATION_AND_QR' | 'LOCATION_OR_QR'
 
 type ChallengeRouteMode = 'WALKING' | 'CYCLING' | 'DRIVING'
 
 type UserRole = 'USER' | 'INSTITUTION' | 'ADMIN'
+
+type LocalizedBadge = {
+  locale: 'ko' | 'en' | 'ja' | 'zh-CN'
+  name: string | null
+  description: string | null
+  originalName: string | null
+  originalDescription: string | null
+  hasTranslatedName: boolean
+  hasTranslatedDescription: boolean
+}
 
 type Challenge = {
   id: number
@@ -42,6 +59,17 @@ type Challenge = {
 
   averageRating?: number
   reviewCount?: number
+
+  currentBadgeVersionId?: number | null
+  difficulty?: number | null
+  badgeBorderColor?: string | null
+  badgeCenterType?: 'IMAGE' | 'ICON' | null
+  badgeCenterImageUrl?: string | null
+  badgeImageScale?: number
+  badgeImagePositionX?: number
+  badgeImagePositionY?: number
+  badgeIcon?: string | null
+  localizedBadge?: LocalizedBadge | null
 }
 
 type Mission = {
@@ -96,7 +124,10 @@ type AuthMeResponse = {
 }
 
 type MissionVerificationResult = {
-  message?: string
+  statusCode?: number
+  code?: string
+  message?: string | string[]
+  error?: string
 
   challengeCompletion?: ChallengeCompletionResult
 
@@ -124,12 +155,33 @@ type BadgeAchievementState = {
 }
 
 type CompletionPhotoResponse = {
-  message?: string
+  statusCode?: number
+  code?: string
+  message?: string | string[]
+  error?: string
+
   missionId: number
   completionId: number
   hasPhotoImage: boolean
   photoImageUrl: string | null
 }
+
+/*
+ * 기존 화면 번역 키 또는
+ * Backend 상세 오류 응답을 저장한다.
+ *
+ * 문자열:
+ * 기존 ChallengeDetail 번역 키
+ *
+ * 객체:
+ * Backend 오류 응답 + 기본 번역 키
+ */
+type LocalizedError =
+  | string
+  | {
+      fallbackKey: string
+      apiData: unknown
+    }
 
 type CompletionPhotoState = {
   loading: boolean
@@ -142,7 +194,7 @@ type CompletionPhotoState = {
   selectedFile: File | null
   previewUrl: string | null
 
-  error: string
+  error: LocalizedError
   message: string
 }
 
@@ -172,6 +224,20 @@ function createEmptyCompletionPhotoState(): CompletionPhotoState {
 }
 
 /*
+ * Backend API 오류 기록
+ *
+ * 예상된 API 실패는 console.warn으로 기록하고
+ * 사용자에게는 번역된 오류 메시지를 표시한다.
+ */
+function logApiError(context: string, response: Response, data: unknown) {
+  console.warn(context, {
+    statusCode: response.status,
+    code: getApiErrorCode(data),
+    message: getApiErrorMessage(data),
+  })
+}
+
+/*
  * Mission 관광지 대표사진
  */
 function MissionPhoto({
@@ -181,6 +247,8 @@ function MissionPhoto({
   mission: Mission
   completed: boolean
 }) {
+  const t = useTranslations('ChallengeDetail')
+
   const [imageError, setImageError] = useState(false)
 
   useEffect(() => {
@@ -194,7 +262,9 @@ function MissionPhoto({
       {canDisplay ? (
         <img
           src={mission.photoImageUrl!}
-          alt={`${mission.title} 관광지 대표사진`}
+          alt={t('missionPhotoAlt', {
+            name: mission.title,
+          })}
           onError={() => setImageError(true)}
           className={`h-64 w-full object-cover transition sm:h-72 lg:h-full lg:min-h-80 ${
             completed ? 'brightness-90' : ''
@@ -211,20 +281,20 @@ function MissionPhoto({
 
           <p className="mt-3 text-sm font-bold text-slate-600">
             {!mission.hasPhotoImage
-              ? '등록된 관광지 대표사진이 없습니다.'
-              : '관광지 대표사진을 불러올 수 없습니다.'}
+              ? t('missionPhotoMissing')
+              : t('missionPhotoFailed')}
           </p>
         </div>
       )}
 
       <div className="absolute left-4 top-4 rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-white backdrop-blur">
-        관광지
+        {t('destination')}
       </div>
 
       {completed && (
         <div className="absolute right-4 top-4 flex items-center gap-1.5 rounded-full bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shadow">
           <span>✓</span>
-          <span>완료</span>
+          <span>{t('completed')}</span>
         </div>
       )}
     </div>
@@ -241,6 +311,8 @@ function CompletionPhotoPreview({
   missionTitle: string
   photoImageUrl: string
 }) {
+  const t = useTranslations('ChallengeDetail')
+
   const [imageError, setImageError] = useState(false)
 
   useEffect(() => {
@@ -251,7 +323,7 @@ function CompletionPhotoPreview({
     return (
       <div className="flex h-52 items-center justify-center rounded-2xl bg-slate-100 px-6 text-center">
         <p className="text-sm font-semibold text-slate-500">
-          완료 사진을 불러올 수 없습니다.
+          {t('photoFailed')}
         </p>
       </div>
     )
@@ -261,19 +333,234 @@ function CompletionPhotoPreview({
     <div className="relative overflow-hidden rounded-2xl bg-slate-100">
       <img
         src={photoImageUrl}
-        alt={`${missionTitle} Mission 완료 사진`}
+        alt={t('completionPhotoAlt', {
+          name: missionTitle,
+        })}
         onError={() => setImageError(true)}
         className="h-64 w-full object-cover sm:h-80"
       />
 
       <div className="absolute left-4 top-4 rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-white backdrop-blur">
-        나의 여행 사진
+        {t('myPhoto')}
       </div>
     </div>
   )
 }
 
+/*
+ * 현재 운영 중인 완료 배지 미리보기.
+ * 배지 번역은 현재 지급 버전의 localizedBadge를 사용한다.
+ * 이미 완료한 여행자의 실제 보유 배지는 장식장에서 확인한다.
+ */
+const REWARD_COPY = {
+  ko: {
+    title: '챌린지 완료 배지',
+    description: '현재 챌린지를 완료하면 받을 수 있는 배지입니다.',
+    completedDescription:
+      '현재 지급 중인 배지입니다. 실제 획득한 배지는 장식장에서 확인할 수 있습니다.',
+    cabinet: '내 배지 장식장',
+    difficulty: '난이도',
+  },
+  en: {
+    title: 'Challenge completion badge',
+    description: 'Complete this challenge to earn the current reward badge.',
+    completedDescription:
+      'This is the current reward badge. Check your collection for the badge you actually earned.',
+    cabinet: 'My badge collection',
+    difficulty: 'Difficulty',
+  },
+  ja: {
+    title: 'チャレンジ達成バッジ',
+    description: 'このチャレンジを達成すると獲得できる現在のバッジです。',
+    completedDescription:
+      '現在の報酬バッジです。実際に獲得したバッジはコレクションで確認できます。',
+    cabinet: 'マイバッジコレクション',
+    difficulty: '難易度',
+  },
+  'zh-CN': {
+    title: '挑战完成徽章',
+    description: '完成此挑战即可获得当前奖励徽章。',
+    completedDescription:
+      '这是当前奖励徽章。实际获得的徽章可在我的收藏中查看。',
+    cabinet: '我的徽章收藏',
+    difficulty: '难度',
+  },
+} as const
+
+function RewardBadgePreview({
+  challenge,
+  missionCount,
+  locale,
+  completed,
+}: {
+  challenge: Challenge
+  missionCount: number
+  locale: string
+  completed: boolean
+}) {
+  const copy = REWARD_COPY[locale as keyof typeof REWARD_COPY] ?? REWARD_COPY.ko
+  const badge = challenge.localizedBadge
+  const difficulty = challenge.difficulty
+  const borderColor = challenge.badgeBorderColor
+
+  // 기존 ACTIVE 챌린지의 디자인 설정과 미션 수를 사용한다.
+  // 번역 데이터 또는 필수 설정이 없는 경우 미리보기를 표시하지 않는다.
+  if (
+    !challenge.currentBadgeVersionId ||
+    !badge ||
+    badge.locale !== locale ||
+    !badge.name?.trim() ||
+    typeof difficulty !== 'number' ||
+    !Number.isInteger(difficulty) ||
+    difficulty < 1 ||
+    difficulty > 5 ||
+    !borderColor ||
+    !/^#[0-9a-f]{6}$/i.test(borderColor) ||
+    (challenge.badgeCenterType !== 'IMAGE' &&
+      challenge.badgeCenterType !== 'ICON') ||
+    missionCount < 1
+  ) {
+    return null
+  }
+
+  const path =
+    missionCount <= 2
+      ? 'M100 12 A88 88 0 1 1 99.99 12 Z'
+      : missionCount === 3
+        ? 'M100 14 L184 170 L16 170 Z'
+        : missionCount === 4
+          ? 'M100 10 L190 100 L100 190 L10 100 Z'
+          : missionCount === 5
+            ? 'M100 10 L186 73 L153 175 L47 175 L14 73 Z'
+            : missionCount === 6
+              ? 'M50 14 L150 14 L190 100 L150 186 L50 186 L10 100 Z'
+              : 'M100 10 L178 38 L168 122 C160 158 132 181 100 190 C68 181 40 158 32 122 L22 38 Z'
+
+  const icon =
+    challenge.badgeIcon === 'PALACE'
+      ? '🏯'
+      : challenge.badgeIcon === 'BICYCLE'
+        ? '🚲'
+        : challenge.badgeIcon === 'MOUNTAIN'
+          ? '⛰️'
+          : challenge.badgeIcon === 'SEA'
+            ? '🌊'
+            : '🏅'
+
+  const scale = Math.max(40, Math.min(100, challenge.badgeImageScale ?? 100))
+  const positionX = Math.max(
+    0,
+    Math.min(100, challenge.badgeImagePositionX ?? 50),
+  )
+  const positionY = Math.max(
+    0,
+    Math.min(100, challenge.badgeImagePositionY ?? 50),
+  )
+  const imageSize = (176 * scale) / 100
+  const imageX = 12 + ((176 - imageSize) * positionX) / 100
+  const imageY = 12 + ((176 - imageSize) * positionY) / 100
+  const clipId = `reward-badge-clip-${challenge.id}`
+  const showOriginal =
+    locale !== 'ko' &&
+    badge.hasTranslatedName &&
+    Boolean(badge.originalName?.trim()) &&
+    badge.originalName?.trim() !== badge.name.trim()
+
+  return (
+    <section className="mb-10 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+      <h2 className="text-xl font-black text-slate-900 sm:text-2xl">
+        {copy.title}
+      </h2>
+      <p className="mt-2 text-sm leading-6 text-slate-500">
+        {completed ? copy.completedDescription : copy.description}
+      </p>
+      <div className="mt-5 flex flex-col items-center gap-5 rounded-2xl bg-slate-50 p-5 sm:flex-row sm:gap-8">
+        <div className="relative h-36 w-36 shrink-0 sm:h-44 sm:w-44">
+          <svg
+            viewBox="0 0 200 200"
+            className="h-full w-full drop-shadow-lg"
+            role="img"
+            aria-label={badge.name}
+          >
+            <defs>
+              <clipPath id={clipId}>
+                <path d={path} />
+              </clipPath>
+            </defs>
+            <path d={path} fill="#FFFFFF" />
+            {challenge.badgeCenterType === 'IMAGE' &&
+              challenge.badgeCenterImageUrl && (
+                <image
+                  href={challenge.badgeCenterImageUrl}
+                  x={imageX}
+                  y={imageY}
+                  width={imageSize}
+                  height={imageSize}
+                  preserveAspectRatio="xMidYMid slice"
+                  clipPath={`url(#${clipId})`}
+                />
+              )}
+            <path
+              d={path}
+              fill="none"
+              stroke={borderColor}
+              strokeWidth="12"
+              strokeLinejoin="round"
+            />
+          </svg>
+          {challenge.badgeCenterType === 'ICON' && (
+            <div
+              className="pointer-events-none absolute inset-0 flex items-center justify-center text-5xl"
+              aria-hidden="true"
+            >
+              {icon}
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 flex-1 text-center sm:text-left">
+          <h3 className="wrap-break-word text-xl font-black text-slate-900">
+            {badge.name}
+          </h3>
+          {showOriginal && (
+            <p
+              lang="ko"
+              className="mt-1 wrap-break-word text-sm font-medium text-slate-700"
+            >
+              {badge.originalName}
+            </p>
+          )}
+          <p
+            className="mt-2 text-lg tracking-wide text-amber-500"
+            aria-label={`${copy.difficulty}: ${difficulty}/5`}
+          >
+            {'★'.repeat(difficulty)}
+          </p>
+          {badge.description && (
+            <p className="mt-3 whitespace-pre-wrap wrap-break-word text-sm leading-7 text-slate-600">
+              {badge.description}
+            </p>
+          )}
+          {completed && (
+            <Link
+              href="/my/badges"
+              className="mt-4 inline-flex text-sm font-bold text-sky-700 hover:text-sky-900"
+            >
+              {copy.cabinet} →
+            </Link>
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 export default function ChallengeDetailPage() {
+  const t = useTranslations('ChallengeDetail')
+
+  const apiErrorT = useTranslations('ApiErrors')
+
+  const locale = useLocale()
+
   const params = useParams()
 
   const router = useRouter()
@@ -299,25 +586,34 @@ export default function ChallengeDetailPage() {
 
   const [joining, setJoining] = useState(false)
 
-  const [error, setError] = useState('')
+  const [error, setError] = useState<LocalizedError>('')
 
-  const [joinError, setJoinError] = useState('')
+  const [joinError, setJoinError] = useState<LocalizedError>('')
 
   const [verifyingMissionId, setVerifyingMissionId] = useState<number | null>(
     null,
   )
 
-  const [missionErrors, setMissionErrors] = useState<Record<number, string>>({})
+  /*
+   * Mission별 인증 오류
+   *
+   * 기존 번역 키와 Backend 상세 오류를
+   * 모두 저장할 수 있다.
+   */
+  const [missionErrors, setMissionErrors] = useState<
+    Record<number, LocalizedError>
+  >({})
+
+  const [missionDistances, setMissionDistances] = useState<
+    Record<number, number>
+  >({})
 
   const [missionMessages, setMissionMessages] = useState<
     Record<number, string>
   >({})
 
   /*
-   * 신규 배지 획득 팝업 상태
-   *
-   * 이번 Mission 인증 요청에서 실제 UserBadge가
-   * 발급된 경우에만 상태를 설정한다.
+   * 신규 배지 획득 팝업
    */
   const [badgeAchievement, setBadgeAchievement] =
     useState<BadgeAchievementState | null>(null)
@@ -351,6 +647,37 @@ export default function ChallengeDetailPage() {
   const [completionPhotoModalMissionId, setCompletionPhotoModalMissionId] =
     useState<number | null>(null)
 
+  /*
+   * 오류 메시지 번역
+   *
+   * Backend 오류 코드가 등록되어 있으면
+   * ApiErrors 번역을 우선 사용한다.
+   *
+   * 오류 코드가 없거나 등록되지 않았다면
+   * 기존 ChallengeDetail 번역을 사용한다.
+   *
+   * distanceMeters, allowedRadiusMeters 등
+   * details 값은 translateApiError가 전달한다.
+   */
+  function getLocalizedErrorMessage(
+    errorState: LocalizedError | undefined,
+    defaultKey?: string,
+  ): string {
+    if (!errorState) {
+      return defaultKey ? t(defaultKey) : ''
+    }
+
+    if (typeof errorState === 'string') {
+      return t(errorState)
+    }
+
+    return translateApiError(
+      errorState.apiData,
+      apiErrorT,
+      t(errorState.fallbackKey),
+    )
+  }
+
   const updateCompletionPhotoState = useCallback(
     (missionId: number, patch: Partial<CompletionPhotoState>) => {
       setCompletionPhotos((current) => ({
@@ -358,6 +685,7 @@ export default function ChallengeDetailPage() {
 
         [missionId]: {
           ...(current[missionId] ?? createEmptyCompletionPhotoState()),
+
           ...patch,
         },
       }))
@@ -366,7 +694,7 @@ export default function ChallengeDetailPage() {
   )
 
   /*
-   * 완료된 Mission들의 USER 완료사진을 조회한다.
+   * 완료된 Mission들의 USER 완료사진 조회
    */
   const loadCompletionPhotos = useCallback(
     async (accessToken: string, missionIds: number[]) => {
@@ -408,13 +736,25 @@ export default function ChallengeDetailPage() {
               .json()
               .catch(() => null)) as CompletionPhotoResponse | null
 
+            /*
+             * 완료사진 조회 실패
+             *
+             * 기존 오류 키뿐 아니라
+             * Backend 오류 응답도 보존한다.
+             */
             if (!response.ok) {
-              const message =
-                typeof data?.message === 'string'
-                  ? data.message
-                  : '완료사진 정보를 불러오지 못했습니다.'
+              logApiError('Completion photo load failed:', response, data)
 
-              throw new Error(message)
+              updateCompletionPhotoState(missionId, {
+                loading: false,
+
+                error: {
+                  fallbackKey: 'photoLoadError',
+                  apiData: data,
+                },
+              })
+
+              return
             }
 
             updateCompletionPhotoState(missionId, {
@@ -427,13 +767,11 @@ export default function ChallengeDetailPage() {
               error: '',
             })
           } catch (err) {
+            console.error('Completion photo load error:', err)
+
             updateCompletionPhotoState(missionId, {
               loading: false,
-
-              error:
-                err instanceof Error
-                  ? err.message
-                  : '완료사진 정보를 불러오지 못했습니다.',
+              error: 'photoLoadError',
             })
           }
         }),
@@ -442,6 +780,9 @@ export default function ChallengeDetailPage() {
     [updateCompletionPhotoState],
   )
 
+  /*
+   * Challenge 참여 및 진행률 조회
+   */
   const loadProgress = useCallback(
     async (accessToken: string, id: string) => {
       setProgressLoading(true)
@@ -486,37 +827,54 @@ export default function ChallengeDetailPage() {
     [loadCompletionPhotos],
   )
 
+  /*
+   * Challenge 상세 페이지 초기 조회
+   */
   useEffect(() => {
+    const controller = new AbortController()
+
     async function loadPage() {
       if (!challengeId) {
-        setError('Challenge 정보를 확인할 수 없습니다.')
+        setError('invalidChallenge')
         setLoading(false)
 
         return
       }
 
+      setError('')
+
       try {
         const challengeResponse = await fetch(
-          `${API_BASE_URL}/challenges/${challengeId}`,
+          `${API_BASE_URL}/challenges/${challengeId}?locale=${encodeURIComponent(locale)}`,
           {
             cache: 'no-store',
+            signal: controller.signal,
           },
         )
 
-        if (challengeResponse.status === 404) {
-          setError('Challenge를 찾을 수 없습니다.')
-
-          return
-        }
+        if (controller.signal.aborted) return
 
         if (!challengeResponse.ok) {
-          setError('Challenge 정보를 불러오지 못했습니다.')
+          const errorData = await challengeResponse.json().catch(() => null)
+
+          if (controller.signal.aborted) return
+
+          logApiError('Challenge load failed:', challengeResponse, errorData)
+
+          setError({
+            fallbackKey:
+              challengeResponse.status === 404 ? 'notFound' : 'loadFailed',
+
+            apiData: errorData,
+          })
 
           return
         }
 
         const challengeData =
           (await challengeResponse.json()) as ChallengeDetailResponse
+
+        if (controller.signal.aborted) return
 
         setChallenge({
           ...challengeData.challenge,
@@ -567,18 +925,25 @@ export default function ChallengeDetailPage() {
         const accessToken = sessionStorage.getItem('accessToken')
 
         if (!accessToken) {
+          setCurrentUser(null)
+          setProgress(null)
           return
         }
 
         const meResponse = await fetch(`${API_BASE_URL}/auth/me`, {
+          signal: controller.signal,
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
         })
 
+        if (controller.signal.aborted) return
+
         if (meResponse.status === 401) {
           sessionStorage.removeItem('accessToken')
           sessionStorage.removeItem('user')
+          setCurrentUser(null)
+          setProgress(null)
 
           return
         }
@@ -589,6 +954,8 @@ export default function ChallengeDetailPage() {
 
         const meData = (await meResponse.json()) as AuthMeResponse
 
+        if (controller.signal.aborted) return
+
         const user = meData.user
 
         setCurrentUser(user)
@@ -596,17 +963,26 @@ export default function ChallengeDetailPage() {
         if (user.role === 'USER') {
           await loadProgress(accessToken, challengeId)
         }
-      } catch {
-        setError('Challenge 정보를 불러오는 중 오류가 발생했습니다.')
+      } catch (err) {
+        if (controller.signal.aborted) return
+
+        console.error('Challenge page load error:', err)
+
+        setError('loadError')
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
 
     void loadPage()
-  }, [challengeId, loadProgress])
 
-  /* 기존 후기 API를 기준으로 후기 버튼 문구를 결정한다. */
+    return () => controller.abort()
+  }, [challengeId, locale, loadProgress])
+
+  /*
+   * 기존 후기 API를 기준으로
+   * 후기 버튼 문구 결정
+   */
   useEffect(() => {
     setReviewEligibility(null)
 
@@ -630,7 +1006,9 @@ export default function ChallengeDetailPage() {
             headers: {
               Authorization: `Bearer ${accessToken}`,
             },
+
             cache: 'no-store',
+
             signal: controller.signal,
           },
         )
@@ -644,11 +1022,13 @@ export default function ChallengeDetailPage() {
         if (!controller.signal.aborted) {
           setReviewEligibility({
             canWriteReview: data.canWriteReview === true,
+
             canEditReview: data.canEditReview === true,
           })
         }
       } catch {
-        // 후기 작성 권한 조회에 실패해도 공개 후기 열람은 유지한다.
+        // 후기 작성 권한 조회에 실패해도
+        // 공개 후기 열람은 유지한다.
       }
     }
 
@@ -657,30 +1037,50 @@ export default function ChallengeDetailPage() {
     return () => controller.abort()
   }, [challengeId, currentUser?.id, currentUser?.role, reviewRefreshKey])
 
-  /* 브라우저 뒤로 가기로 복원된 화면의 별점과 작성 상태를 갱신한다. */
+  /*
+   * 브라우저 뒤로 가기로 복원된 화면의
+   * 별점과 후기 작성 상태 갱신
+   */
   useEffect(() => {
-    if (!challengeId) return
+    if (!challengeId) {
+      return
+    }
 
     const controller = new AbortController()
 
     function refreshAfterRestore(event: PageTransitionEvent) {
-      if (!event.persisted) return
+      if (!event.persisted) {
+        return
+      }
 
       setReviewRefreshKey((current) => current + 1)
 
-      void fetch(`${API_BASE_URL}/challenges/${challengeId}`, {
-        cache: 'no-store',
-        signal: controller.signal,
-      })
+      void fetch(
+        `${API_BASE_URL}/challenges/${challengeId}?locale=${encodeURIComponent(locale)}`,
+        {
+          cache: 'no-store',
+
+          signal: controller.signal,
+        },
+      )
         .then(async (response) => {
-          if (!response.ok) return
+          if (!response.ok) {
+            return
+          }
+
           const data = (await response.json()) as ChallengeDetailResponse
-          if (controller.signal.aborted) return
+
+          if (controller.signal.aborted) {
+            return
+          }
+
           setChallenge((current) =>
             current && current.id === data.challenge.id
               ? {
                   ...current,
+
                   averageRating: data.challenge.averageRating,
+
                   reviewCount: data.challenge.reviewCount,
                 }
               : current,
@@ -690,14 +1090,19 @@ export default function ChallengeDetailPage() {
     }
 
     window.addEventListener('pageshow', refreshAfterRestore)
+
     return () => {
       controller.abort()
+
       window.removeEventListener('pageshow', refreshAfterRestore)
     }
-  }, [challengeId])
+  }, [challengeId, locale])
 
+  /*
+   * Challenge 참여
+   */
   async function handleJoin() {
-    if (!challengeId) {
+    if (!challengeId || joining) {
       return
     }
 
@@ -736,29 +1141,33 @@ export default function ChallengeDetailPage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
+        logApiError('Challenge join failed:', response, data)
 
-        throw new Error(message ?? 'Challenge 참여에 실패했습니다.')
+        setJoinError({
+          fallbackKey: 'joinFailed',
+          apiData: data,
+        })
+
+        return
       }
 
       await loadProgress(accessToken, challengeId)
     } catch (err) {
-      if (err instanceof Error) {
-        setJoinError(err.message)
-      } else {
-        setJoinError('Challenge 참여 중 오류가 발생했습니다.')
-      }
+      console.error('Challenge join error:', err)
+
+      setJoinError('joinError')
     } finally {
       setJoining(false)
     }
   }
 
+  /*
+   * 현재 위치 조회
+   */
   function getCurrentPosition() {
     return new Promise<GeolocationPosition>((resolve, reject) => {
       if (!navigator.geolocation) {
-        reject(new Error('현재 브라우저에서는 위치 정보를 사용할 수 없습니다.'))
+        reject(new Error('geoUnsupported'))
 
         return
       }
@@ -773,53 +1182,36 @@ export default function ChallengeDetailPage() {
     })
   }
 
+  /*
+   * 브라우저 위치 오류 코드 처리
+   *
+   * 브라우저의 위치 권한 및 GPS 오류는
+   * Backend 오류 코드와 구분한다.
+   */
   function getGeolocationErrorMessage(error: unknown) {
-    if (
-      typeof GeolocationPositionError === 'undefined' ||
-      !(error instanceof GeolocationPositionError)
-    ) {
-      if (error instanceof Error) {
-        return error.message
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+      switch (error.code) {
+        case 1:
+          return 'geoDenied'
+
+        case 2:
+          return 'geoUnavailable'
+
+        case 3:
+          return 'geoTimeout'
       }
-
-      return '현재 위치를 확인하지 못했습니다.'
     }
 
-    switch (error.code) {
-      case error.PERMISSION_DENIED:
-        return '위치 권한이 거부되었습니다. 브라우저에서 위치 권한을 허용한 뒤 다시 시도해주세요.'
-
-      case error.POSITION_UNAVAILABLE:
-        return '현재 위치 정보를 확인할 수 없습니다. GPS 또는 위치 서비스를 확인해주세요.'
-
-      case error.TIMEOUT:
-        return '현재 위치를 확인하는 데 시간이 너무 오래 걸렸습니다. 잠시 후 다시 시도해주세요.'
-
-      default:
-        return '현재 위치를 확인하지 못했습니다.'
+    if (error instanceof Error && error.message === 'geoUnsupported') {
+      return 'geoUnsupported'
     }
+
+    return 'geoFailed'
   }
 
-  function getResponseMessage(data: unknown, fallback: string) {
-    if (typeof data === 'object' && data !== null && 'message' in data) {
-      const message = (
-        data as {
-          message?: string | string[]
-        }
-      ).message
-
-      if (Array.isArray(message)) {
-        return message.join(', ')
-      }
-
-      if (typeof message === 'string') {
-        return message
-      }
-    }
-
-    return fallback
-  }
-
+  /*
+   * QR 코드에서 Mission 인증 경로 추출
+   */
   function getCheckinPathFromQr(decodedText: string) {
     const value = decodedText.trim()
 
@@ -842,12 +1234,19 @@ export default function ChallengeDetailPage() {
     }
   }
 
+  /*
+   * QR 스캐너 열기
+   */
   function openQrScanner(mission: Mission) {
+    if (verifyingMissionId !== null) {
+      return
+    }
+
     if (!mission.qrActive || !mission.qrAvailable) {
       setMissionErrors((current) => ({
         ...current,
 
-        [mission.id]: '현재 사용할 수 있는 Mission QR이 없습니다.',
+        [mission.id]: 'qrMissing',
       }))
 
       return
@@ -863,19 +1262,27 @@ export default function ChallengeDetailPage() {
     setQrScannerMissionId(mission.id)
   }
 
+  /*
+   * QR 스캐너 닫기
+   */
   function closeQrScanner() {
     setQrScannerMissionId(null)
     setQrScannerStarting(false)
     setQrScannerError('')
   }
 
+  /*
+   * QR 스캐너 실행 및 종료 처리
+   */
   useEffect(() => {
     if (qrScannerMissionId === null) {
       return
     }
 
     let disposed = false
+
     let handled = false
+
     let scanner: import('html5-qrcode').Html5Qrcode | null = null
 
     async function startScanner() {
@@ -897,6 +1304,7 @@ export default function ChallengeDetailPage() {
           },
           {
             fps: 10,
+
             qrbox: {
               width: 240,
               height: 240,
@@ -910,9 +1318,7 @@ export default function ChallengeDetailPage() {
             const checkinPath = getCheckinPathFromQr(decodedText)
 
             if (!checkinPath) {
-              setQrScannerError(
-                'TripQuest Mission QR이 아닙니다. 현장에 설치된 Mission QR을 화면 안에 맞춰주세요.',
-              )
+              setQrScannerError('qrInvalid')
 
               return
             }
@@ -923,7 +1329,7 @@ export default function ChallengeDetailPage() {
               try {
                 await scanner?.stop()
               } catch {
-                // 이미 중지된 경우는 무시한다.
+                // 이미 중지된 경우 무시
               }
 
               try {
@@ -944,7 +1350,7 @@ export default function ChallengeDetailPage() {
             })()
           },
           () => {
-            // 프레임마다 발생하는 QR 미검출 오류는 사용자에게 표시하지 않는다.
+            // QR 미검출 오류는 사용자에게 표시하지 않는다.
           },
         )
 
@@ -958,11 +1364,9 @@ export default function ChallengeDetailPage() {
 
         setQrScannerStarting(false)
 
-        setQrScannerError(
-          err instanceof Error
-            ? `카메라를 시작하지 못했습니다. ${err.message}`
-            : '카메라를 시작하지 못했습니다. 브라우저의 카메라 권한을 확인해주세요.',
-        )
+        console.error('Camera start error:', err)
+
+        setQrScannerError('cameraFailed')
       }
     }
 
@@ -984,7 +1388,7 @@ export default function ChallengeDetailPage() {
           try {
             activeScanner.clear()
           } catch {
-            // 정리 중 오류는 무시한다.
+            // 정리 중 오류 무시
           }
         })
     }
@@ -992,12 +1396,13 @@ export default function ChallengeDetailPage() {
 
   /*
    * Mission 위치 인증
-   *
-   * 이번 인증에서 Challenge를 최초 완료하고
-   * 신규 UserBadge를 획득했을 경우 팝업을 표시한다.
    */
   async function handleLocationVerification(mission: Mission) {
-    if (!challengeId) {
+    if (
+      !challengeId ||
+      verifyingMissionId !== null ||
+      qrScannerMissionId !== null
+    ) {
       return
     }
 
@@ -1011,7 +1416,7 @@ export default function ChallengeDetailPage() {
       setMissionErrors((current) => ({
         ...current,
 
-        [mission.id]: '여행자 계정에서만 Mission을 수행할 수 있습니다.',
+        [mission.id]: 'travelerOnly',
       }))
 
       return
@@ -1021,8 +1426,7 @@ export default function ChallengeDetailPage() {
       setMissionErrors((current) => ({
         ...current,
 
-        [mission.id]:
-          '먼저 이 Challenge에 참여한 뒤 Mission 인증을 진행해주세요.',
+        [mission.id]: 'joinFirst',
       }))
 
       return
@@ -1036,8 +1440,7 @@ export default function ChallengeDetailPage() {
       setMissionErrors((current) => ({
         ...current,
 
-        [mission.id]:
-          '이 Mission은 위치와 QR 인증이 모두 필요합니다. 현장 QR을 스캔해주세요.',
+        [mission.id]: 'bothRequired',
       }))
 
       return
@@ -1066,10 +1469,30 @@ export default function ChallengeDetailPage() {
     }))
 
     try {
-      const position = await getCurrentPosition()
+      /*
+       * 브라우저 GPS 위치 조회
+       *
+       * 위치 권한 오류와 API 인증 오류를
+       * 서로 분리하여 처리한다.
+       */
+      let position: GeolocationPosition
+
+      try {
+        position = await getCurrentPosition()
+      } catch (err) {
+        setMissionErrors((current) => ({
+          ...current,
+
+          [mission.id]: getGeolocationErrorMessage(err),
+        }))
+
+        return
+      }
 
       const latitude = position.coords.latitude
+
       const longitude = position.coords.longitude
+
       const accuracy = position.coords.accuracy
 
       const response = await fetch(
@@ -1095,6 +1518,9 @@ export default function ChallengeDetailPage() {
         },
       )
 
+      /*
+       * 기존 로그인 세션 만료 처리 유지
+       */
       if (response.status === 401) {
         sessionStorage.removeItem('accessToken')
         sessionStorage.removeItem('user')
@@ -1108,18 +1534,46 @@ export default function ChallengeDetailPage() {
         .json()
         .catch(() => null)) as MissionVerificationResult | null
 
+      /*
+       * Backend Mission 인증 실패
+       *
+       * 인증 반경 초과,
+       * GPS 정확도 부족,
+       * 이미 완료한 Mission,
+       * 비활성 Mission,
+       * Challenge 미참여 등
+       * 상세 오류를 현재 언어로 표시한다.
+       */
       if (!response.ok) {
-        throw new Error(
-          getResponseMessage(data, 'Mission 위치 인증에 실패했습니다.'),
-        )
+        logApiError('Mission verification failed:', response, data)
+
+        setMissionErrors((current) => ({
+          ...current,
+
+          [mission.id]: {
+            fallbackKey: 'verifyFailed',
+            apiData: data,
+          },
+        }))
+
+        return
       }
 
+      /*
+       * 기존 인증 성공 처리 유지
+       */
       const distanceMeters = data?.verification?.distanceMeters
 
       const successMessage =
-        typeof distanceMeters === 'number'
-          ? `Mission 인증이 완료되었습니다. Mission 장소와 약 ${distanceMeters}m 거리에서 인증되었습니다.`
-          : getResponseMessage(data, 'Mission 인증이 완료되었습니다.')
+        typeof distanceMeters === 'number' ? 'verifiedDistance' : 'verified'
+
+      if (typeof distanceMeters === 'number') {
+        setMissionDistances((current) => ({
+          ...current,
+
+          [mission.id]: distanceMeters,
+        }))
+      }
 
       setMissionMessages((current) => ({
         ...current,
@@ -1128,13 +1582,7 @@ export default function ChallengeDetailPage() {
       }))
 
       /*
-       * 신규 배지 획득 여부 확인
-       *
-       * 단순 진행률 100%가 아닌 백엔드의
-       * justCompleted 및 badgeAwarded 응답을 기준으로 한다.
-       *
-       * 실제 지급된 UserBadge ID와 BadgeVersion ID를
-       * 공통 배지 획득 팝업에 전달한다.
+       * 실제 신규 배지 획득 여부 확인
        */
       const challengeCompletion = data?.challengeCompletion
 
@@ -1149,41 +1597,33 @@ export default function ChallengeDetailPage() {
       }
 
       /*
-       * Challenge 최초 완료 후 후기 작성 자격 갱신
-       * 배지 지급 여부와는 별개로 처리한다.
+       * Challenge 최초 완료 후
+       * 후기 작성 자격 갱신
        */
       if (challengeCompletion?.justCompleted) {
         setReviewRefreshKey((current) => current + 1)
       }
 
       /*
-       * 기존 진행률 및 Mission 완료사진 갱신
+       * 기존 진행률 및 완료사진 갱신
        */
       await loadProgress(accessToken, challengeId)
     } catch (err) {
-      let message: string
-
-      if (
-        typeof GeolocationPositionError !== 'undefined' &&
-        err instanceof GeolocationPositionError
-      ) {
-        message = getGeolocationErrorMessage(err)
-      } else if (err instanceof Error) {
-        message = err.message
-      } else {
-        message = 'Mission 인증 중 오류가 발생했습니다.'
-      }
+      console.error('Mission verification request error:', err)
 
       setMissionErrors((current) => ({
         ...current,
 
-        [mission.id]: message,
+        [mission.id]: 'verifyError',
       }))
     } finally {
       setVerifyingMissionId(null)
     }
   }
 
+  /*
+   * 완료사진 선택
+   */
   function handleCompletionPhotoSelect(
     missionId: number,
     event: ChangeEvent<HTMLInputElement>,
@@ -1196,9 +1636,16 @@ export default function ChallengeDetailPage() {
       return
     }
 
+    const currentPhotoState = completionPhotos[missionId]
+
+    if (currentPhotoState?.saving || currentPhotoState?.deleting) {
+      return
+    }
+
     if (!ALLOWED_COMPLETION_PHOTO_TYPES.has(file.type)) {
       updateCompletionPhotoState(missionId, {
-        error: 'JPG, JPEG, PNG, WEBP 사진만 등록할 수 있습니다.',
+        error: 'invalidPhoto',
+
         message: '',
       })
 
@@ -1207,7 +1654,8 @@ export default function ChallengeDetailPage() {
 
     if (file.size <= 0) {
       updateCompletionPhotoState(missionId, {
-        error: '비어 있는 사진은 등록할 수 없습니다.',
+        error: 'emptyPhoto',
+
         message: '',
       })
 
@@ -1216,14 +1664,15 @@ export default function ChallengeDetailPage() {
 
     if (file.size > MAX_COMPLETION_PHOTO_SIZE) {
       updateCompletionPhotoState(missionId, {
-        error: '완료사진은 최대 10MB까지 등록할 수 있습니다.',
+        error: 'photoTooLarge',
+
         message: '',
       })
 
       return
     }
 
-    const previousPreviewUrl = completionPhotos[missionId]?.previewUrl ?? null
+    const previousPreviewUrl = currentPhotoState?.previewUrl ?? null
 
     if (previousPreviewUrl) {
       URL.revokeObjectURL(previousPreviewUrl)
@@ -1233,6 +1682,7 @@ export default function ChallengeDetailPage() {
 
     updateCompletionPhotoState(missionId, {
       selectedFile: file,
+
       previewUrl,
 
       error: '',
@@ -1240,8 +1690,17 @@ export default function ChallengeDetailPage() {
     })
   }
 
+  /*
+   * 완료사진 선택 취소
+   */
   function cancelCompletionPhotoSelection(missionId: number) {
-    const previewUrl = completionPhotos[missionId]?.previewUrl
+    const photoState = completionPhotos[missionId]
+
+    if (photoState?.saving || photoState?.deleting) {
+      return
+    }
+
+    const previewUrl = photoState?.previewUrl
 
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl)
@@ -1249,6 +1708,7 @@ export default function ChallengeDetailPage() {
 
     updateCompletionPhotoState(missionId, {
       selectedFile: null,
+
       previewUrl: null,
 
       error: '',
@@ -1256,13 +1716,21 @@ export default function ChallengeDetailPage() {
     })
   }
 
+  /*
+   * 완료사진 등록 및 변경
+   */
   async function handleCompletionPhotoUpload(missionId: number) {
     const photoState =
       completionPhotos[missionId] ?? createEmptyCompletionPhotoState()
 
+    if (photoState.saving || photoState.deleting) {
+      return
+    }
+
     if (!photoState.selectedFile) {
       updateCompletionPhotoState(missionId, {
-        error: '등록할 사진을 먼저 선택해주세요.',
+        error: 'selectPhotoFirst',
+
         message: '',
       })
 
@@ -1279,6 +1747,7 @@ export default function ChallengeDetailPage() {
 
     updateCompletionPhotoState(missionId, {
       saving: true,
+
       error: '',
       message: '',
     })
@@ -1314,10 +1783,20 @@ export default function ChallengeDetailPage() {
         .json()
         .catch(() => null)) as CompletionPhotoResponse | null
 
+      /*
+       * 완료사진 등록 및 교체 실패
+       */
       if (!response.ok) {
-        throw new Error(
-          getResponseMessage(data, '완료사진 등록에 실패했습니다.'),
-        )
+        logApiError('Completion photo upload failed:', response, data)
+
+        updateCompletionPhotoState(missionId, {
+          error: {
+            fallbackKey: 'photoUploadFailed',
+            apiData: data,
+          },
+        })
+
+        return
       }
 
       if (photoState.previewUrl) {
@@ -1325,40 +1804,52 @@ export default function ChallengeDetailPage() {
       }
 
       updateCompletionPhotoState(missionId, {
-        saving: false,
-
         hasPhotoImage: true,
+
         photoImageUrl: data?.photoImageUrl ?? null,
 
         selectedFile: null,
+
         previewUrl: null,
 
         error: '',
-        message:
-          typeof data?.message === 'string'
-            ? data.message
-            : 'Mission 완료사진이 등록되었습니다.',
+
+        message: 'photoUploaded',
       })
 
+      /*
+       * Storage 등록은 완료되었지만
+       * Signed URL이 없는 경우 다시 조회한다.
+       */
       if (!data?.photoImageUrl) {
         await loadCompletionPhotos(accessToken, [missionId])
       }
     } catch (err) {
+      console.error('Completion photo upload error:', err)
+
+      updateCompletionPhotoState(missionId, {
+        error: 'photoUploadError',
+      })
+    } finally {
       updateCompletionPhotoState(missionId, {
         saving: false,
-
-        error:
-          err instanceof Error
-            ? err.message
-            : '완료사진 등록 중 오류가 발생했습니다.',
       })
     }
   }
 
+  /*
+   * 완료사진 삭제
+   *
+   * Mission 완료 기록은 유지한다.
+   */
   async function handleCompletionPhotoDelete(missionId: number) {
-    const confirmed = window.confirm(
-      '등록한 Mission 완료사진을 삭제하시겠습니까?\nMission 완료 기록은 그대로 유지됩니다.',
-    )
+    const photoState = completionPhotos[missionId]
+
+    if (photoState?.saving || photoState?.deleting) {
+      return
+    }
+
+    const confirmed = window.confirm(t('confirmDelete'))
 
     if (!confirmed) {
       return
@@ -1374,6 +1865,7 @@ export default function ChallengeDetailPage() {
 
     updateCompletionPhotoState(missionId, {
       deleting: true,
+
       error: '',
       message: '',
     })
@@ -1403,10 +1895,20 @@ export default function ChallengeDetailPage() {
         .json()
         .catch(() => null)) as CompletionPhotoResponse | null
 
+      /*
+       * 완료사진 삭제 실패
+       */
       if (!response.ok) {
-        throw new Error(
-          getResponseMessage(data, '완료사진 삭제에 실패했습니다.'),
-        )
+        logApiError('Completion photo delete failed:', response, data)
+
+        updateCompletionPhotoState(missionId, {
+          error: {
+            fallbackKey: 'photoDeleteFailed',
+            apiData: data,
+          },
+        })
+
+        return
       }
 
       const previewUrl = completionPhotos[missionId]?.previewUrl
@@ -1416,37 +1918,38 @@ export default function ChallengeDetailPage() {
       }
 
       updateCompletionPhotoState(missionId, {
-        deleting: false,
-
         hasPhotoImage: false,
+
         photoImageUrl: null,
 
         selectedFile: null,
+
         previewUrl: null,
 
         error: '',
 
-        message:
-          typeof data?.message === 'string'
-            ? data.message
-            : 'Mission 완료사진이 삭제되었습니다.',
+        message: 'photoDeleted',
       })
 
       setCompletionPhotoModalMissionId((current) =>
         current === missionId ? null : current,
       )
     } catch (err) {
+      console.error('Completion photo delete error:', err)
+
+      updateCompletionPhotoState(missionId, {
+        error: 'photoDeleteError',
+      })
+    } finally {
       updateCompletionPhotoState(missionId, {
         deleting: false,
-
-        error:
-          err instanceof Error
-            ? err.message
-            : '완료사진 삭제 중 오류가 발생했습니다.',
       })
     }
   }
 
+  /*
+   * Mission 지도 접기 / 펼치기
+   */
   function toggleMissionMap(missionId: number) {
     setExpandedMaps((current) => ({
       ...current,
@@ -1455,12 +1958,15 @@ export default function ChallengeDetailPage() {
     }))
   }
 
+  /*
+   * 현재 언어에 따른 날짜 형식
+   */
   function formatDate(date: string | null) {
     if (!date) {
-      return '미정'
+      return t('undecided')
     }
 
-    return new Intl.DateTimeFormat('ko-KR', {
+    return new Intl.DateTimeFormat(locale, {
       year: 'numeric',
       month: 'long',
       day: 'numeric',
@@ -1469,10 +1975,10 @@ export default function ChallengeDetailPage() {
 
   function formatDateTime(date: string | null) {
     if (!date) {
-      return '확인할 수 없음'
+      return t('unknown')
     }
 
-    return new Intl.DateTimeFormat('ko-KR', {
+    return new Intl.DateTimeFormat(locale, {
       year: 'numeric',
       month: 'long',
       day: 'numeric',
@@ -1481,19 +1987,22 @@ export default function ChallengeDetailPage() {
     }).format(new Date(date))
   }
 
+  /*
+   * 인증 방식 번역
+   */
   function getVerificationModeLabel(mode: VerificationMode) {
     switch (mode) {
       case 'LOCATION_ONLY':
-        return '위치 인증'
+        return t('locationOnly')
 
       case 'LOCATION_AND_QR':
-        return '위치 + QR'
+        return t('locationAndQr')
 
       case 'LOCATION_OR_QR':
-        return '위치 또는 QR'
+        return t('locationOrQr')
 
       default:
-        return '인증 방식 확인 필요'
+        return t('unknownMode')
     }
   }
 
@@ -1541,33 +2050,37 @@ export default function ChallengeDetailPage() {
     completionPhotoModalState?.photoImageUrl ??
     null
 
+  /*
+   * 로딩 화면
+   */
   if (loading) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 px-6">
-        <p className="font-semibold text-slate-500">
-          Challenge 정보를 불러오는 중...
-        </p>
+        <p className="font-semibold text-slate-500">{t('loading')}</p>
       </main>
     )
   }
 
+  /*
+   * 오류 화면
+   */
   if (error || !challenge) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 px-6">
         <div className="w-full max-w-xl rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
           <h1 className="text-2xl font-bold text-slate-900">
-            Challenge를 확인할 수 없습니다.
+            {t('unavailableTitle')}
           </h1>
 
-          <p className="mt-3 text-slate-600">
-            {error || 'Challenge 정보를 불러오지 못했습니다.'}
+          <p role="alert" className="mt-3 text-slate-600">
+            {getLocalizedErrorMessage(error, 'loadFailed')}
           </p>
 
           <Link
             href="/"
             className="mt-6 inline-block font-bold text-sky-600 hover:text-sky-700"
           >
-            ← Challenge 목록으로
+            ← {t('backList')}
           </Link>
         </div>
       </main>
@@ -1584,7 +2097,8 @@ export default function ChallengeDetailPage() {
             className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 transition hover:text-sky-600"
           >
             <span>←</span>
-            <span>Challenge 목록</span>
+
+            <span>{t('list')}</span>
           </Link>
         </div>
       </section>
@@ -1595,7 +2109,9 @@ export default function ChallengeDetailPage() {
           <>
             <img
               src={challenge.coverImageUrl}
-              alt={`${challenge.title} Challenge 대표사진`}
+              alt={t('coverAlt', {
+                name: challenge.title,
+              })}
               className="absolute inset-0 h-full w-full object-cover"
               style={{
                 objectPosition: `${challenge.coverPositionX}% ${challenge.coverPositionY}%`,
@@ -1620,33 +2136,43 @@ export default function ChallengeDetailPage() {
           <div className="max-w-3xl">
             <div className="mb-5 flex flex-wrap gap-2">
               <span className="rounded-full border border-white/20 bg-black/20 px-3 py-1.5 text-xs font-bold backdrop-blur">
-                📍 {challenge.region ?? '지역 미정'}
+                📍 {challenge.region ?? t('regionUnknown')}
               </span>
 
               <span className="rounded-full border border-white/20 bg-emerald-500/80 px-3 py-1.5 text-xs font-bold shadow-sm backdrop-blur">
-                {challenge.status === 'ACTIVE' ? '운영 중' : challenge.status}
+                {challenge.status === 'ACTIVE' ? t('active') : challenge.status}
               </span>
             </div>
 
+            {/* 기관이 작성한 Challenge 제목 */}
             <h1 className="text-3xl font-black tracking-tight sm:text-5xl">
               {challenge.title}
             </h1>
 
+            {/* 기관이 작성한 Challenge 설명 */}
             <p className="mt-4 max-w-2xl whitespace-pre-wrap text-sm leading-7 text-white/85 sm:text-base">
-              {challenge.description ?? 'Challenge 설명이 없습니다.'}
+              {challenge.description ?? t('noDescription')}
             </p>
 
             <div className="mt-7 flex flex-wrap gap-x-6 gap-y-2 text-sm font-semibold text-white/80">
-              <span>시작 {formatDate(challenge.startAt)}</span>
+              <span>
+                {t('startDate', {
+                  date: formatDate(challenge.startAt),
+                })}
+              </span>
 
               <span className="hidden text-white/40 sm:inline">•</span>
 
-              <span>종료 {formatDate(challenge.endAt)}</span>
+              <span>
+                {t('endDate', {
+                  date: formatDate(challenge.endAt),
+                })}
+              </span>
             </div>
           </div>
 
+          {/* 별점 및 참여 버튼 */}
           <div className="mt-8 w-full shrink-0 lg:mt-0 lg:w-60">
-            {/* 평균 별점과 별도의 여행자 후기 페이지 이동 */}
             <div className="mb-4 rounded-2xl border border-white/20 bg-black/25 p-5 backdrop-blur">
               <ChallengeRating
                 averageRating={challenge.averageRating}
@@ -1660,11 +2186,12 @@ export default function ChallengeDetailPage() {
               >
                 {currentUser?.role === 'USER' &&
                 reviewEligibility?.canEditReview
-                  ? '내 후기 수정'
+                  ? t('editReview')
                   : currentUser?.role === 'USER' &&
                       reviewEligibility?.canWriteReview
-                    ? '후기 작성'
-                    : '후기 보기'}
+                    ? t('writeReview')
+                    : t('viewReviews')}
+
                 <span aria-hidden="true">→</span>
               </Link>
             </div>
@@ -1674,25 +2201,29 @@ export default function ChallengeDetailPage() {
                 href="/login"
                 className="flex w-full items-center justify-center rounded-2xl bg-sky-500 px-6 py-3.5 text-sm font-black text-white shadow-lg shadow-black/20 transition hover:bg-sky-400 lg:w-auto"
               >
-                로그인하고 참여하기
+                {t('loginJoin')}
               </Link>
             ) : currentUser.role !== 'USER' ? (
               <div className="rounded-2xl border border-white/20 bg-black/30 px-5 py-3.5 text-center text-sm font-bold text-white backdrop-blur">
-                여행자 전용 Challenge
+                {t('travelerChallenge')}
               </div>
             ) : progressLoading && !progress ? (
               <div className="rounded-2xl border border-white/20 bg-black/30 px-5 py-3.5 text-center text-sm font-bold text-white/80 backdrop-blur">
-                참여 상태 확인 중...
+                {t('checkingParticipation')}
               </div>
             ) : progress?.joined ? (
               <div className="rounded-2xl border border-emerald-300/40 bg-emerald-500/85 px-5 py-3.5 text-center shadow-lg shadow-black/20 backdrop-blur">
                 <p className="text-xs font-bold text-white/80">
-                  {progress.completed ? 'Challenge 완료' : '참여 중'}
+                  {progress.completed ? t('challengeCompleted') : t('joined')}
                 </p>
 
                 <p className="mt-1 text-lg font-black text-white">
-                  {progress.completedMissionCount} /{' '}
-                  {progress.totalMissionCount} Mission
+                  {t('missionProgress', {
+                    completed: progress.completedMissionCount,
+
+                    total: progress.totalMissionCount,
+                  })}
+
                   {progress.completed ? ' ✓' : ''}
                 </p>
               </div>
@@ -1703,13 +2234,16 @@ export default function ChallengeDetailPage() {
                 disabled={joining}
                 className="w-full rounded-2xl bg-sky-500 px-6 py-3.5 text-sm font-black text-white shadow-lg shadow-black/20 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-slate-400 lg:w-auto"
               >
-                {joining ? '참여 처리 중...' : 'Challenge 참여하기'}
+                {joining ? t('joining') : t('join')}
               </button>
             )}
 
             {joinError && (
-              <div className="mt-3 rounded-xl border border-red-200/30 bg-red-950/70 px-4 py-3 text-xs font-semibold leading-5 text-red-100 backdrop-blur">
-                {joinError}
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-red-200/30 bg-red-950/70 px-4 py-3 text-xs font-semibold leading-5 text-red-100 backdrop-blur"
+              >
+                {getLocalizedErrorMessage(joinError)}
               </div>
             )}
           </div>
@@ -1717,19 +2251,29 @@ export default function ChallengeDetailPage() {
       </section>
 
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
+        {/* 현재 지급 중인 완료 배지 미리보기 */}
+        {String(challenge.id) === challengeId && (
+          <RewardBadgePreview
+            challenge={challenge}
+            missionCount={missions.length}
+            locale={locale}
+            completed={
+              currentUser?.role === 'USER' && progress?.completed === true
+            }
+          />
+        )}
+
         {/* Challenge 요약 지도 */}
         <section className="mb-10">
           <div className="mb-6">
             <p className="text-sm font-bold text-sky-600">ROUTE OVERVIEW</p>
 
             <h2 className="mt-1 text-3xl font-black text-slate-900">
-              챌린지 요약 지도
+              {t('routeTitle')}
             </h2>
 
             <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-500 sm:text-base">
-              전체 Mission 위치와 기관이 설정한 추천 이동 흐름을 한눈에 확인할
-              수 있습니다. 번호는 추천 순서이며 원하는 Mission부터 자유롭게
-              수행할 수 있습니다.
+              {t('routeDescription')}
             </p>
           </div>
 
@@ -1741,11 +2285,13 @@ export default function ChallengeDetailPage() {
             />
 
             <aside className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-              <p className="text-sm font-bold text-sky-600">한눈에 보기</p>
+              <p className="text-sm font-bold text-sky-600">{t('overview')}</p>
 
               <div className="mt-4 grid grid-cols-2 gap-3">
                 <div className="rounded-2xl bg-slate-50 p-4">
-                  <p className="text-xs font-bold text-slate-400">총 Mission</p>
+                  <p className="text-xs font-bold text-slate-400">
+                    {t('totalMissions')}
+                  </p>
 
                   <p className="mt-1 text-2xl font-black text-slate-900">
                     {missions.length}
@@ -1754,31 +2300,31 @@ export default function ChallengeDetailPage() {
 
                 <div className="rounded-2xl bg-slate-50 p-4">
                   <p className="text-xs font-bold text-slate-400">
-                    추천 이동수단
+                    {t('transport')}
                   </p>
 
                   <p className="mt-1 text-sm font-black text-slate-900">
                     {challenge.routeMode === 'WALKING'
-                      ? '🚶 도보'
+                      ? t('walking')
                       : challenge.routeMode === 'CYCLING'
-                        ? '🚲 자전거'
-                        : '🚗 자동차'}
+                        ? t('cycling')
+                        : t('driving')}
                   </p>
                 </div>
               </div>
 
               <div className="mt-6">
                 <div className="flex items-center justify-between gap-3">
-                  <p className="font-black text-slate-900">추천 이동 순서</p>
+                  <p className="font-black text-slate-900">{t('routeOrder')}</p>
 
                   <span className="text-xs font-bold text-slate-400">
-                    기관 설정 기준
+                    {t('institutionOrder')}
                   </span>
                 </div>
 
                 {missions.length === 0 ? (
                   <p className="mt-4 text-sm text-slate-500">
-                    현재 공개된 Mission이 없습니다.
+                    {t('noPublicMissions')}
                   </p>
                 ) : (
                   <div className="mt-4 space-y-3">
@@ -1805,7 +2351,7 @@ export default function ChallengeDetailPage() {
 
                             {completed && (
                               <p className="mt-0.5 text-xs font-bold text-emerald-600">
-                                완료
+                                {t('completed')}
                               </p>
                             )}
                           </div>
@@ -1816,8 +2362,7 @@ export default function ChallengeDetailPage() {
                 )}
 
                 <p className="mt-5 text-xs leading-5 text-slate-500">
-                  추천 이동 순서는 기관이 설정한 기준이며 실제 Mission 수행
-                  순서를 강제하지 않습니다.
+                  {t('routeNotice')}
                 </p>
               </div>
             </aside>
@@ -1831,7 +2376,7 @@ export default function ChallengeDetailPage() {
               <div className="flex flex-wrap items-end justify-between gap-5">
                 <div>
                   <p className="text-sm font-bold text-emerald-600">
-                    내 진행률
+                    {t('myProgress')}
                   </p>
 
                   <div className="mt-2 flex items-end gap-3">
@@ -1845,7 +2390,7 @@ export default function ChallengeDetailPage() {
                     </p>
 
                     <p className="pb-1 text-sm font-bold text-slate-500">
-                      Mission 완료
+                      {t('missionCompleted')}
                     </p>
                   </div>
                 </div>
@@ -1857,7 +2402,7 @@ export default function ChallengeDetailPage() {
 
                   {progress.completed && (
                     <p className="mt-1 text-sm font-bold text-emerald-600">
-                      🎉 Challenge 완료
+                      🎉 {t('challengeCompleted')}
                     </p>
                   )}
                 </div>
@@ -1877,42 +2422,44 @@ export default function ChallengeDetailPage() {
 
               <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm">
                 <p className="text-slate-500">
-                  참여일 {formatDateTime(progress.joinedAt)}
+                  {t('joinedDate', {
+                    date: formatDateTime(progress.joinedAt),
+                  })}
                 </p>
 
                 <p className="font-semibold text-slate-600">
-                  {progress.completed
-                    ? '모든 Mission을 완료했습니다.'
-                    : '남은 Mission도 원하는 순서대로 방문해보세요.'}
+                  {progress.completed ? t('allCompleted') : t('remaining')}
                 </p>
               </div>
             </div>
           </section>
         )}
 
-        {/* Mission */}
+        {/* Mission 목록 */}
         <section>
           <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
             <div>
               <p className="text-sm font-bold text-sky-600">TRIP QUEST</p>
 
               <h2 className="mt-1 text-3xl font-black text-slate-900">
-                Mission
+                {t('missionTitle')}
               </h2>
 
               <p className="mt-2 text-sm leading-6 text-slate-500 sm:text-base">
-                장소를 방문하고 인증해서 여행 기록을 완성해보세요.
+                {t('missionDescription')}
               </p>
             </div>
 
             <p className="rounded-full bg-white px-4 py-2 text-sm font-bold text-slate-500 shadow-sm">
-              총 {missions.length}개
+              {t('missionCount', {
+                count: missions.length,
+              })}
             </p>
           </div>
 
           {missions.length === 0 ? (
             <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center shadow-sm">
-              <p className="text-slate-600">등록된 Mission이 없습니다.</p>
+              <p className="text-slate-600">{t('noMissions')}</p>
             </div>
           ) : (
             <div className="space-y-8">
@@ -1921,6 +2468,8 @@ export default function ChallengeDetailPage() {
 
                 const verifying = verifyingMissionId === mission.id
 
+                const verificationBusy = verifyingMissionId !== null
+
                 const locationAvailable = canUseLocationVerification(mission)
 
                 const mapExpanded = expandedMaps[mission.id] ?? false
@@ -1928,6 +2477,16 @@ export default function ChallengeDetailPage() {
                 const photoState =
                   completionPhotos[mission.id] ??
                   createEmptyCompletionPhotoState()
+
+                const photoBusy = photoState.saving || photoState.deleting
+
+                const missionErrorMessage = getLocalizedErrorMessage(
+                  missionErrors[mission.id],
+                )
+
+                const photoErrorMessage = getLocalizedErrorMessage(
+                  photoState.error,
+                )
 
                 return (
                   <article
@@ -1956,9 +2515,12 @@ export default function ChallengeDetailPage() {
 
                             <div className="min-w-0">
                               <p className="text-xs font-bold uppercase tracking-widest text-slate-400">
-                                Mission {String(index + 1).padStart(2, '0')}
+                                {t('missionNumber', {
+                                  number: String(index + 1).padStart(2, '0'),
+                                })}
                               </p>
 
+                              {/* 기관이 작성한 Mission 제목 */}
                               <h3 className="mt-1 text-xl font-black text-slate-900 sm:text-2xl">
                                 {mission.title}
                               </h3>
@@ -1974,6 +2536,7 @@ export default function ChallengeDetailPage() {
                           </span>
                         </div>
 
+                        {/* 기관이 등록한 주소 */}
                         {mission.address && (
                           <p className="mt-5 flex gap-2 text-sm leading-6 text-slate-500">
                             <span aria-hidden="true">📍</span>
@@ -1982,13 +2545,16 @@ export default function ChallengeDetailPage() {
                           </p>
                         )}
 
+                        {/* 기관이 작성한 Mission 설명 */}
                         <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-slate-600 sm:text-base">
-                          {mission.description ?? 'Mission 설명이 없습니다.'}
+                          {mission.description ?? t('noMissionDescription')}
                         </p>
 
                         <div className="mt-6 flex flex-wrap gap-2">
                           <span className="rounded-full bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">
-                            인증 반경 {mission.verificationRadius}m
+                            {t('radius', {
+                              meters: mission.verificationRadius,
+                            })}
                           </span>
 
                           <span className="rounded-full bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">
@@ -1996,10 +2562,11 @@ export default function ChallengeDetailPage() {
                           </span>
                         </div>
 
+                        {/* 기관이 작성한 QR 설치 위치 */}
                         {mission.qrLocationNote && (
                           <div className="mt-5 rounded-2xl bg-violet-50 p-4">
                             <p className="text-xs font-bold text-violet-500">
-                              QR 설치 위치
+                              {t('qrLocation')}
                             </p>
 
                             <p className="mt-1 text-sm font-semibold leading-6 text-violet-700">
@@ -2008,6 +2575,7 @@ export default function ChallengeDetailPage() {
                           </div>
                         )}
 
+                        {/* Mission 지도 펼치기 */}
                         <div className="mt-6">
                           <button
                             type="button"
@@ -2018,9 +2586,7 @@ export default function ChallengeDetailPage() {
                               <span aria-hidden="true">🗺️</span>
 
                               <span>
-                                {mapExpanded
-                                  ? '지도 접기'
-                                  : 'Mission 위치 지도 보기'}
+                                {mapExpanded ? t('collapseMap') : t('showMap')}
                               </span>
                             </span>
 
@@ -2032,22 +2598,24 @@ export default function ChallengeDetailPage() {
                       </div>
                     </div>
 
+                    {/* Mission 위치 지도 */}
                     {mapExpanded && (
                       <div className="border-t border-slate-100 bg-slate-50 p-4 sm:p-6">
                         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                           <div>
                             <p className="font-bold text-slate-900">
-                              Mission 인증 위치
+                              {t('verifyLocation')}
                             </p>
 
                             <p className="mt-1 text-sm text-slate-500">
-                              지도에 표시된 원 안에서 위치 인증을 진행할 수
-                              있습니다.
+                              {t('mapNotice')}
                             </p>
                           </div>
 
                           <span className="rounded-full bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-700">
-                            인증 가능 범위 {mission.verificationRadius}m
+                            {t('allowedRadius', {
+                              meters: mission.verificationRadius,
+                            })}
                           </span>
                         </div>
 
@@ -2060,39 +2628,49 @@ export default function ChallengeDetailPage() {
                       </div>
                     )}
 
-                    {missionErrors[mission.id] && (
-                      <div className="border-t border-red-100 bg-red-50 px-5 py-4 sm:px-7">
+                    {/* 인증 오류 */}
+                    {missionErrorMessage && (
+                      <div
+                        role="alert"
+                        className="border-t border-red-100 bg-red-50 px-5 py-4 sm:px-7"
+                      >
                         <p className="text-sm font-semibold leading-6 text-red-700">
-                          {missionErrors[mission.id]}
+                          {missionErrorMessage}
                         </p>
                       </div>
                     )}
 
+                    {/* 인증 성공 */}
                     {missionMessages[mission.id] && (
-                      <div className="border-t border-emerald-100 bg-emerald-50 px-5 py-4 sm:px-7">
+                      <div
+                        role="status"
+                        className="border-t border-emerald-100 bg-emerald-50 px-5 py-4 sm:px-7"
+                      >
                         <p className="text-sm font-semibold leading-6 text-emerald-700">
-                          {missionMessages[mission.id]}
+                          {t(missionMessages[mission.id], {
+                            meters: missionDistances[mission.id] ?? 0,
+                          })}
                         </p>
                       </div>
                     )}
 
+                    {/* 완료된 Mission */}
                     {completed ? (
                       <div className="border-t border-emerald-100 bg-emerald-50/50 p-5 sm:p-7">
                         <div className="flex flex-wrap items-start justify-between gap-4">
                           <div>
                             <p className="text-sm font-black text-emerald-700">
-                              ✓ Mission 완료
+                              ✓ {t('missionCompleted')}
                             </p>
 
                             <p className="mt-1 text-sm leading-6 text-slate-600">
-                              이 장소에서 찍은 사진을 여행 기록으로 남길 수
-                              있습니다.
+                              {t('photoNotice')}
                             </p>
                           </div>
 
                           {photoState.hasPhotoImage && (
                             <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-700">
-                              사진 등록됨
+                              {t('photoRegistered')}
                             </span>
                           )}
                         </div>
@@ -2100,7 +2678,7 @@ export default function ChallengeDetailPage() {
                         {photoState.loading ? (
                           <div className="mt-5 rounded-2xl bg-white p-6 text-center">
                             <p className="text-sm font-semibold text-slate-500">
-                              완료사진을 불러오는 중...
+                              {t('photoLoading')}
                             </p>
                           </div>
                         ) : photoState.hasPhotoImage ? (
@@ -2112,7 +2690,7 @@ export default function ChallengeDetailPage() {
                               }
                               className="rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700"
                             >
-                              사진 보기
+                              {t('viewPhoto')}
                             </button>
                           </div>
                         ) : (
@@ -2125,7 +2703,7 @@ export default function ChallengeDetailPage() {
                                 />
 
                                 <p className="mt-2 text-xs font-semibold text-sky-600">
-                                  새로 선택한 사진 미리보기
+                                  {t('preview')}
                                 </p>
                               </div>
                             )}
@@ -2137,11 +2715,11 @@ export default function ChallengeDetailPage() {
                                 </span>
 
                                 <p className="mt-3 font-bold text-slate-700">
-                                  여행 사진을 남겨보세요
+                                  {t('leavePhoto')}
                                 </p>
 
                                 <p className="mt-1 text-xs leading-5 text-slate-500">
-                                  JPG, PNG, WEBP · 최대 10MB
+                                  {t('photoLimit')}
                                 </p>
                               </div>
                             )}
@@ -2149,12 +2727,13 @@ export default function ChallengeDetailPage() {
                             <div className="mt-5 flex flex-wrap gap-3">
                               {!photoState.selectedFile ? (
                                 <label className="cursor-pointer rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700">
-                                  사진 등록
+                                  {t('selectPhoto')}
+
                                   <input
                                     type="file"
                                     accept="image/jpeg,image/png,image/webp"
                                     className="hidden"
-                                    disabled={photoState.saving}
+                                    disabled={photoBusy}
                                     onChange={(event) =>
                                       handleCompletionPhotoSelect(
                                         mission.id,
@@ -2172,12 +2751,12 @@ export default function ChallengeDetailPage() {
                                         mission.id,
                                       )
                                     }
-                                    disabled={photoState.saving}
+                                    disabled={photoBusy}
                                     className="rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                                   >
                                     {photoState.saving
-                                      ? '사진 저장 중...'
-                                      : '사진 등록하기'}
+                                      ? t('savingPhoto')
+                                      : t('uploadPhoto')}
                                   </button>
 
                                   <button
@@ -2185,10 +2764,10 @@ export default function ChallengeDetailPage() {
                                     onClick={() =>
                                       cancelCompletionPhotoSelection(mission.id)
                                     }
-                                    disabled={photoState.saving}
+                                    disabled={photoBusy}
                                     className="rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-300 disabled:cursor-not-allowed disabled:opacity-50"
                                   >
-                                    선택 취소
+                                    {t('cancelSelection')}
                                   </button>
                                 </>
                               )}
@@ -2196,32 +2775,41 @@ export default function ChallengeDetailPage() {
                           </>
                         )}
 
-                        {photoState.error && (
-                          <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4">
+                        {/* 완료사진 오류 */}
+                        {photoErrorMessage && (
+                          <div
+                            role="alert"
+                            className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4"
+                          >
                             <p className="text-sm font-semibold text-red-700">
-                              {photoState.error}
+                              {photoErrorMessage}
                             </p>
                           </div>
                         )}
 
                         {photoState.message && (
-                          <div className="mt-4 rounded-xl border border-emerald-200 bg-white p-4">
+                          <div
+                            role="status"
+                            className="mt-4 rounded-xl border border-emerald-200 bg-white p-4"
+                          >
                             <p className="text-sm font-semibold text-emerald-700">
-                              {photoState.message}
+                              {t(photoState.message)}
                             </p>
                           </div>
                         )}
                       </div>
                     ) : currentUser?.role === 'USER' && progress?.joined ? (
+                      /* 미완료 Mission 인증 */
                       <div className="border-t border-slate-100 bg-slate-50 p-5 sm:p-7">
+                        {/* 위치 인증 */}
                         {locationAvailable && (
                           <div>
                             <p className="font-bold text-slate-800">
-                              현장에서 Mission을 인증하세요
+                              {t('verifyOnSite')}
                             </p>
 
                             <p className="mt-1 text-sm leading-6 text-slate-500">
-                              현재 위치가 Mission 인증 범위 안에 있어야 합니다.
+                              {t('withinRadius')}
                             </p>
 
                             <button
@@ -2229,16 +2817,15 @@ export default function ChallengeDetailPage() {
                               onClick={() =>
                                 void handleLocationVerification(mission)
                               }
-                              disabled={verifying}
+                              disabled={verificationBusy}
                               className="mt-4 w-full rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 sm:w-auto"
                             >
-                              {verifying
-                                ? '현재 위치 확인 중...'
-                                : '현재 위치로 인증하기'}
+                              {verifying ? t('locating') : t('verifyNow')}
                             </button>
                           </div>
                         )}
 
+                        {/* 위치 또는 QR */}
                         {mission.verificationMode === 'LOCATION_OR_QR' && (
                           <div
                             className={`${
@@ -2248,53 +2835,53 @@ export default function ChallengeDetailPage() {
                             }`}
                           >
                             <p className="text-sm font-bold text-amber-700">
-                              또는 현장 QR로 인증할 수 있습니다.
+                              {t('qrAlternative')}
                             </p>
 
                             <p className="mt-1 text-xs leading-5 text-slate-500">
-                              로그인 상태를 유지한 채 TripQuest 안에서 카메라를
-                              열어 현장 QR을 스캔할 수 있습니다.
+                              {t('qrInstructions')}
                             </p>
 
                             {mission.qrActive && mission.qrAvailable ? (
                               <button
                                 type="button"
                                 onClick={() => openQrScanner(mission)}
-                                className="mt-4 w-full rounded-xl bg-amber-500 px-5 py-3 text-sm font-bold text-white transition hover:bg-amber-600 sm:w-auto"
+                                disabled={verificationBusy}
+                                className="mt-4 w-full rounded-xl bg-amber-500 px-5 py-3 text-sm font-bold text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                               >
-                                📷 QR 스캔하기
+                                {t('scanQr')}
                               </button>
                             ) : (
                               <p className="mt-3 text-xs font-semibold text-slate-400">
-                                현재 사용할 수 있는 QR이 없습니다.
+                                {t('qrUnavailable')}
                               </p>
                             )}
                           </div>
                         )}
 
+                        {/* 위치 + QR */}
                         {mission.verificationMode === 'LOCATION_AND_QR' && (
                           <div className="rounded-2xl border border-violet-200 bg-violet-50 p-4">
                             <p className="font-bold text-violet-700">
-                              📱 위치 + QR 인증 Mission
+                              {t('bothTitle')}
                             </p>
 
                             <p className="mt-2 text-sm leading-6 text-violet-700">
-                              관광지에 도착한 뒤 아래 버튼으로 카메라를 열어
-                              현장 QR을 스캔해주세요. QR 인증 화면에서 현재
-                              위치도 함께 확인합니다.
+                              {t('bothInstructions')}
                             </p>
 
                             {mission.qrActive && mission.qrAvailable ? (
                               <button
                                 type="button"
                                 onClick={() => openQrScanner(mission)}
-                                className="mt-4 w-full rounded-xl bg-violet-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-violet-700 sm:w-auto"
+                                disabled={verificationBusy}
+                                className="mt-4 w-full rounded-xl bg-violet-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                               >
-                                📷 QR 스캔하기
+                                {t('scanQr')}
                               </button>
                             ) : (
                               <p className="mt-3 text-xs font-semibold text-violet-400">
-                                현재 사용할 수 있는 QR이 없습니다.
+                                {t('qrUnavailable')}
                               </p>
                             )}
                           </div>
@@ -2303,8 +2890,7 @@ export default function ChallengeDetailPage() {
                     ) : currentUser?.role === 'USER' ? (
                       <div className="border-t border-slate-100 bg-slate-50 p-5 sm:p-7">
                         <p className="text-sm font-semibold text-slate-600">
-                          이 Challenge에 참여한 뒤 Mission 인증을 진행할 수
-                          있습니다.
+                          {t('joinNotice')}
                         </p>
                       </div>
                     ) : null}
@@ -2333,12 +2919,16 @@ export default function ChallengeDetailPage() {
                   </h2>
 
                   <p className="mt-1 text-sm text-slate-500">
-                    Mission 완료 후 등록한 여행 사진입니다.
+                    {t('photoModalDescription')}
                   </p>
                 </div>
 
                 <button
                   type="button"
+                  disabled={
+                    completionPhotoModalState.saving ||
+                    completionPhotoModalState.deleting
+                  }
                   onClick={() => {
                     if (
                       completionPhotoModalState.previewUrl &&
@@ -2351,8 +2941,8 @@ export default function ChallengeDetailPage() {
 
                     setCompletionPhotoModalMissionId(null)
                   }}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xl font-bold text-slate-600 transition hover:bg-slate-200"
-                  aria-label="사진 보기 닫기"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xl font-bold text-slate-600 transition hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-label={t('closePhoto')}
                 >
                   ×
                 </button>
@@ -2366,13 +2956,14 @@ export default function ChallengeDetailPage() {
 
                 {completionPhotoModalState.previewUrl && (
                   <p className="mt-2 text-xs font-semibold text-sky-600">
-                    새로 선택한 사진 미리보기
+                    {t('preview')}
                   </p>
                 )}
 
                 <div className="mt-6 flex flex-wrap gap-3">
                   <label className="cursor-pointer rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-slate-700 transition hover:border-sky-300 hover:text-sky-700">
-                    사진 변경
+                    {t('changePhoto')}
+
                     <input
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
@@ -2399,12 +2990,15 @@ export default function ChallengeDetailPage() {
                             completionPhotoModalMission.id,
                           )
                         }
-                        disabled={completionPhotoModalState.saving}
+                        disabled={
+                          completionPhotoModalState.saving ||
+                          completionPhotoModalState.deleting
+                        }
                         className="rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                       >
                         {completionPhotoModalState.saving
-                          ? '사진 저장 중...'
-                          : '사진 교체하기'}
+                          ? t('savingPhoto')
+                          : t('replacePhoto')}
                       </button>
 
                       <button
@@ -2414,10 +3008,13 @@ export default function ChallengeDetailPage() {
                             completionPhotoModalMission.id,
                           )
                         }
-                        disabled={completionPhotoModalState.saving}
+                        disabled={
+                          completionPhotoModalState.saving ||
+                          completionPhotoModalState.deleting
+                        }
                         className="rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-300 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        변경 취소
+                        {t('cancelChange')}
                       </button>
                     </>
                   )}
@@ -2430,28 +3027,40 @@ export default function ChallengeDetailPage() {
                           completionPhotoModalMission.id,
                         )
                       }
-                      disabled={completionPhotoModalState.deleting}
+                      disabled={
+                        completionPhotoModalState.saving ||
+                        completionPhotoModalState.deleting
+                      }
                       className="rounded-xl border border-red-200 bg-white px-5 py-3 text-sm font-bold text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {completionPhotoModalState.deleting
-                        ? '삭제 중...'
-                        : '사진 삭제'}
+                        ? t('deletingPhoto')
+                        : t('deletePhoto')}
                     </button>
                   )}
                 </div>
 
+                {/* 완료사진 관리 모달 오류 */}
                 {completionPhotoModalState.error && (
-                  <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4">
+                  <div
+                    role="alert"
+                    className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4"
+                  >
                     <p className="text-sm font-semibold text-red-700">
-                      {completionPhotoModalState.error}
+                      {getLocalizedErrorMessage(
+                        completionPhotoModalState.error,
+                      )}
                     </p>
                   </div>
                 )}
 
                 {completionPhotoModalState.message && (
-                  <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                  <div
+                    role="status"
+                    className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4"
+                  >
                     <p className="text-sm font-semibold text-emerald-700">
-                      {completionPhotoModalState.message}
+                      {t(completionPhotoModalState.message)}
                     </p>
                   </div>
                 )}
@@ -2471,7 +3080,7 @@ export default function ChallengeDetailPage() {
                 </p>
 
                 <h2 className="mt-1 text-xl font-black text-slate-900">
-                  현장 QR 스캔
+                  {t('scanTitle')}
                 </h2>
 
                 <p className="mt-1 text-sm leading-6 text-slate-500">
@@ -2487,7 +3096,7 @@ export default function ChallengeDetailPage() {
                 type="button"
                 onClick={closeQrScanner}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xl font-bold text-slate-600 transition hover:bg-slate-200"
-                aria-label="QR 스캐너 닫기"
+                aria-label={t('closeScanner')}
               >
                 ×
               </button>
@@ -2504,27 +3113,29 @@ export default function ChallengeDetailPage() {
               {qrScannerStarting && (
                 <div className="mt-4 rounded-xl bg-slate-50 p-4 text-center">
                   <p className="text-sm font-semibold text-slate-600">
-                    카메라를 준비하는 중...
+                    {t('cameraLoading')}
                   </p>
                 </div>
               )}
 
               {qrScannerError && (
-                <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4">
+                <div
+                  role="alert"
+                  className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4"
+                >
                   <p className="text-sm font-semibold leading-6 text-red-700">
-                    {qrScannerError}
+                    {t(qrScannerError)}
                   </p>
                 </div>
               )}
 
               <div className="mt-4 rounded-xl bg-violet-50 p-4">
                 <p className="text-sm font-bold text-violet-700">
-                  QR을 사각형 안에 맞춰주세요.
+                  {t('scanFrame')}
                 </p>
 
                 <p className="mt-1 text-xs leading-5 text-violet-600">
-                  QR을 인식하면 같은 로그인 화면에서 Mission 인증 페이지로 자동
-                  이동합니다.
+                  {t('scanNotice')}
                 </p>
               </div>
 
@@ -2533,7 +3144,7 @@ export default function ChallengeDetailPage() {
                 onClick={closeQrScanner}
                 className="mt-4 w-full rounded-xl bg-slate-200 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-300"
               >
-                스캔 취소
+                {t('cancelScan')}
               </button>
             </div>
           </div>

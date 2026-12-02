@@ -7,9 +7,192 @@ import {
   FormEvent,
   MouseEvent as ReactMouseEvent,
   useEffect,
+  useRef,
   useState,
 } from 'react'
+import { useTranslations, useFormatter, useLocale } from 'next-intl'
 import { API_BASE_URL } from '../../../../lib/api'
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  translateApiError,
+} from '../../../../lib/api-error'
+
+const TRANSLATION_FIELDS = ['title', 'description', 'region'] as const
+const BADGE_TRANSLATION_FIELDS = ['name', 'description'] as const
+type BadgeTranslationField = (typeof BADGE_TRANSLATION_FIELDS)[number]
+type BadgeTranslationDraft = Record<BadgeTranslationField, string>
+const BADGE_TRANSLATION_LIMITS = { name: 300, description: 10000 } as const
+
+const FOREIGN_LOCALES = ['en', 'ja', 'zh-CN'] as const
+
+type ForeignLocale = (typeof FOREIGN_LOCALES)[number]
+type TranslationField = (typeof TRANSLATION_FIELDS)[number]
+type TranslationDraft = Record<TranslationField, string>
+
+const TRANSLATION_LIMITS: Record<TranslationField, number> = {
+  title: 300,
+  description: 10000,
+  region: 300,
+}
+
+const TRANSLATION_COPY = {
+  ko: {
+    hint: '한국어 원본을 수정합니다. 운영 기간, 이동 방식, 사진과 배지 설정은 모든 언어에 공통 적용됩니다.',
+    foreign: '선택한 언어의 번역만 수정합니다. 공통 설정은 별도로 저장합니다.',
+    save: '번역 저장',
+    common: '공통 설정 저장',
+    loading: '번역을 불러오는 중입니다.',
+    failed: '번역 조회 또는 저장에 실패했습니다. 다시 불러와 확인해주세요.',
+    saved: '번역이 저장되었습니다.',
+    retry: '다시 불러오기',
+    missing: '미번역 (비워두면 원본 표시)',
+    unsaved:
+      '저장하지 않은 번역이 있습니다. 해당 언어로 돌아가 저장하거나 취소해주세요.',
+    leave: '저장하지 않은 번역이 있습니다. 변경 내용을 취소하시겠습니까?',
+    reset: '번역 수정 취소',
+    badgeOriginal:
+      '배지 이름과 설명은 선택한 언어로 수정합니다. 디자인은 공통 설정입니다.',
+  },
+  en: {
+    hint: 'Edit the Korean original. Dates, route mode, photos and badge settings apply to all languages.',
+    foreign:
+      'Edit only the selected language. Save shared settings separately.',
+    save: 'Save translation',
+    common: 'Save shared settings',
+    loading: 'Loading translations...',
+    failed: 'Could not load or save translations. Reload to verify.',
+    saved: 'Translation saved.',
+    retry: 'Reload',
+    missing: 'Not translated (original shown when empty)',
+    unsaved:
+      'You have unsaved translations. Return to their language to save or discard them.',
+    leave: 'Discard unsaved translations?',
+    reset: 'Discard translation changes',
+    badgeOriginal:
+      'Edit badge text in the selected language. The design is shared.',
+  },
+  ja: {
+    hint: '韓国語の原文を編集します。期間、移動方法、写真、バッジ設定は全言語共通です。',
+    foreign:
+      '選択した言語の翻訳のみ編集します。共通設定は別途保存してください。',
+    save: '翻訳を保存',
+    common: '共通設定を保存',
+    loading: '翻訳を読み込み中です。',
+    failed:
+      '翻訳の取得または保存に失敗しました。再読み込みして確認してください。',
+    saved: '翻訳を保存しました。',
+    retry: '再読み込み',
+    missing: '未翻訳（空欄の場合は原文を表示）',
+    unsaved:
+      '未保存の翻訳があります。該当言語に戻って保存または取り消してください。',
+    leave: '未保存の翻訳を取り消しますか？',
+    reset: '翻訳の変更を取り消す',
+    badgeOriginal:
+      'バッジ名と説明は選択した言語で編集します。デザインは共通設定です。',
+  },
+  'zh-CN': {
+    hint: '编辑韩语原文。运营时间、出行方式、照片和徽章设置适用于所有语言。',
+    foreign: '仅编辑当前语言的翻译，共用设置请单独保存。',
+    save: '保存翻译',
+    common: '保存共用设置',
+    loading: '正在加载翻译。',
+    failed: '无法加载或保存翻译，请重新加载确认。',
+    saved: '翻译已保存。',
+    retry: '重新加载',
+    missing: '未翻译（留空时显示原文）',
+    unsaved: '存在未保存的翻译，请返回对应语言保存或取消。',
+    leave: '是否放弃未保存的翻译？',
+    reset: '取消翻译修改',
+    badgeOriginal: '使用所选语言编辑徽章名称和说明，设计为共用设置。',
+  },
+} as const
+
+const BADGE_TRANSLATION_COPY = {
+  ko: {
+    original: '한국어 원본',
+    save: '배지 번역 저장',
+    common: '공통 배지 설정 저장',
+    originalRequired: '한국어 원본을 먼저 저장해주세요.',
+    draftPreview: '편집 중인 번역 미리보기',
+    separate:
+      '현재 배지 설정의 번역입니다. 이미 지급된 버전은 다국어 콘텐츠 관리에서 별도로 수정합니다.',
+    manage: '지급 버전 번역 관리',
+  },
+  en: {
+    original: 'Korean original',
+    save: 'Save badge translation',
+    common: 'Save shared badge settings',
+    originalRequired: 'Save the Korean original first.',
+    draftPreview: 'Translation editing preview',
+    separate:
+      'These translations apply to the current badge settings. Edit issued versions separately in multilingual content management.',
+    manage: 'Manage issued version translations',
+  },
+  ja: {
+    original: '韓国語原文',
+    save: 'バッジの翻訳を保存',
+    common: '共通バッジ設定を保存',
+    originalRequired: '先に韓国語原文を保存してください。',
+    draftPreview: '編集中の翻訳プレビュー',
+    separate:
+      '現在のバッジ設定の翻訳です。発行済みバージョンは多言語コンテンツ管理で個別に編集してください。',
+    manage: '発行済みバージョンの翻訳管理',
+  },
+  'zh-CN': {
+    original: '韩语原文',
+    save: '保存徽章翻译',
+    common: '保存共用徽章设置',
+    originalRequired: '请先保存韩语原文。',
+    draftPreview: '编辑中的翻译预览',
+    separate: '此处翻译当前徽章设置，已发放版本请在多语言内容管理中单独编辑。',
+    manage: '管理已发放版本的翻译',
+  },
+} as const
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseTranslationDraft(
+  value: unknown,
+  lang: ForeignLocale,
+): TranslationDraft {
+  if (!isObject(value) || value.locale !== lang)
+    throw new Error('Invalid translation language')
+  const draft = {} as TranslationDraft
+  for (const field of TRANSLATION_FIELDS) {
+    const item = value[field]
+    if (
+      !isObject(item) ||
+      (item.value !== null && typeof item.value !== 'string')
+    ) {
+      throw new Error('Invalid translation field')
+    }
+    draft[field] = item.value ?? ''
+  }
+  return draft
+}
+
+function parseBadgeTranslationDraft(
+  value: unknown,
+  lang: ForeignLocale,
+): BadgeTranslationDraft {
+  if (!isObject(value) || value.locale !== lang)
+    throw new Error('Invalid translation language')
+  const draft = {} as BadgeTranslationDraft
+  for (const field of BADGE_TRANSLATION_FIELDS) {
+    const item = value[field]
+    if (
+      !isObject(item) ||
+      (item.value !== null && typeof item.value !== 'string')
+    ) {
+      throw new Error('Invalid translation field')
+    }
+    draft[field] = item.value ?? ''
+  }
+  return draft
+}
 
 const MAX_COVER_IMAGE_SIZE = 10 * 1024 * 1024
 const MAX_BADGE_IMAGE_SIZE = 10 * 1024 * 1024
@@ -91,37 +274,122 @@ type ChallengeDetailResponse = {
 const BADGE_ICON_OPTIONS = [
   {
     value: 'PALACE',
-    label: '궁궐',
+    label: 'iconPalace',
     icon: '🏯',
   },
   {
     value: 'BICYCLE',
-    label: '자전거',
+    label: 'iconBicycle',
     icon: '🚲',
   },
   {
     value: 'MOUNTAIN',
-    label: '산',
+    label: 'iconMountain',
     icon: '⛰️',
   },
   {
     value: 'SEA',
-    label: '바다',
+    label: 'iconSea',
     icon: '🌊',
   },
   {
     value: 'LANDMARK',
-    label: '명소',
+    label: 'iconLandmark',
     icon: '📍',
   },
   {
     value: 'STAR',
-    label: '별',
+    label: 'iconStar',
     icon: '⭐',
   },
 ] as const
 
+type LocalizedErrorState =
+  | string
+  | {
+      fallbackKey: string
+      apiData: unknown
+      keepFallback?: boolean
+    }
+
+class LocalizedApiError extends Error {
+  constructor(
+    public readonly key: string,
+    public readonly apiData?: unknown,
+  ) {
+    super(key)
+    this.name = 'LocalizedApiError'
+  }
+}
+
+function localizedApiError(data: unknown, key: string, statusCode: number) {
+  console.warn('Challenge edit API error:', {
+    statusCode,
+    code: getApiErrorCode(data),
+    message: getApiErrorMessage(data),
+  })
+  return new LocalizedApiError(key, data)
+}
+
+function getLocalizedErrorKey(
+  error: unknown,
+  fallback: string,
+): LocalizedErrorState {
+  if (error instanceof LocalizedApiError) {
+    return { fallbackKey: error.key, apiData: error.apiData }
+  }
+  console.error('Challenge edit error:', error)
+  return fallback
+}
+
 export default function EditInstitutionChallengePage() {
+  const params = useParams()
+  const id = Array.isArray(params.id) ? params.id[0] : params.id
+  return <EditInstitutionChallengeContent key={id} />
+}
+
+function EditInstitutionChallengeContent() {
+  const t = useTranslations('EditChallenge')
+  const apiErrorT = useTranslations('ApiErrors')
+
+  function renderError(error: LocalizedErrorState): string {
+    if (typeof error === 'string') return error ? t(error) : ''
+    const fallback = t(error.fallbackKey)
+    if (error.keepFallback) {
+      const detail = translateApiError(error.apiData, apiErrorT, '')
+      return detail ? `${fallback} ${detail}` : fallback
+    }
+    return translateApiError(error.apiData, apiErrorT, fallback)
+  }
+
+  const newT = useTranslations('NewChallenge')
+  const detailT = useTranslations('InstitutionChallengeDetail')
+  const publicT = useTranslations('ChallengeDetail')
+  const badgeT = useTranslations('BadgeCabinet')
+  const format = useFormatter()
+  const locale = useLocale()
+  const foreignLocale: ForeignLocale | null =
+    locale === 'en' || locale === 'ja' || locale === 'zh-CN' ? locale : null
+  const copy = TRANSLATION_COPY[foreignLocale ?? 'ko']
+  const badgeCopy = BADGE_TRANSLATION_COPY[foreignLocale ?? 'ko']
+
+  function formatPercent(value: number, digits = 0) {
+    return format.number(value / 100, {
+      style: 'percent',
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    })
+  }
+
+  function formatImageSize(size: number) {
+    return format.number(size / (1024 * 1024), {
+      style: 'unit',
+      unit: 'megabyte',
+      unitDisplay: 'short',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })
+  }
   const router = useRouter()
 
   const params = useParams()
@@ -178,7 +446,7 @@ export default function EditInstitutionChallengePage() {
 
   const [badgeImageDeleting, setBadgeImageDeleting] = useState(false)
 
-  const [badgeError, setBadgeError] = useState('')
+  const [badgeError, setBadgeError] = useState<LocalizedErrorState>('')
 
   const [badgeMessage, setBadgeMessage] = useState('')
 
@@ -208,18 +476,480 @@ export default function EditInstitutionChallengePage() {
 
   const [coverPositionSaving, setCoverPositionSaving] = useState(false)
 
-  const [error, setError] = useState('')
+  const [error, setError] = useState<LocalizedErrorState>('')
 
-  const [saveError, setSaveError] = useState('')
+  const [saveError, setSaveError] = useState<LocalizedErrorState>('')
 
-  const [coverError, setCoverError] = useState('')
+  const [coverError, setCoverError] = useState<LocalizedErrorState>('')
 
   const [coverMessage, setCoverMessage] = useState('')
+
+  const [savedTranslations, setSavedTranslations] = useState<
+    Partial<Record<ForeignLocale, TranslationDraft>>
+  >({})
+  const [translationDrafts, setTranslationDrafts] = useState<
+    Partial<Record<ForeignLocale, TranslationDraft>>
+  >({})
+  const [translationLoading, setTranslationLoading] = useState(true)
+  const [translationSaving, setTranslationSaving] = useState(false)
+  const [translationError, setTranslationError] = useState(false)
+  const [translationSavedLocale, setTranslationSavedLocale] =
+    useState<ForeignLocale | null>(null)
+  const [translationReloadKey, setTranslationReloadKey] = useState(0)
+  const [translationChallengeId, setTranslationChallengeId] = useState<
+    string | undefined
+  >()
+  const translationLock = useRef(false)
+  const activeDraft = foreignLocale
+    ? translationDrafts[foreignLocale]
+    : undefined
+  const activeSaved = foreignLocale
+    ? savedTranslations[foreignLocale]
+    : undefined
+  const translationDirty = FOREIGN_LOCALES.some((lang) =>
+    TRANSLATION_FIELDS.some(
+      (field) =>
+        (translationDrafts[lang]?.[field] ?? '').trim() !==
+        (savedTranslations[lang]?.[field] ?? '').trim(),
+    ),
+  )
+  const activeDirty =
+    !!activeDraft &&
+    !!activeSaved &&
+    TRANSLATION_FIELDS.some(
+      (field) => activeDraft[field].trim() !== activeSaved[field].trim(),
+    )
+  const [savedBadgeTranslations, setSavedBadgeTranslations] = useState<
+    Partial<Record<ForeignLocale, BadgeTranslationDraft>>
+  >({})
+  const [badgeTranslationDrafts, setBadgeTranslationDrafts] = useState<
+    Partial<Record<ForeignLocale, BadgeTranslationDraft>>
+  >({})
+  const [badgeTranslationLoading, setBadgeTranslationLoading] = useState(true)
+  const [badgeTranslationSaving, setBadgeTranslationSaving] = useState(false)
+  const [badgeTranslationError, setBadgeTranslationError] = useState(false)
+  const [badgeTranslationSavedLocale, setBadgeTranslationSavedLocale] =
+    useState<ForeignLocale | null>(null)
+  const [badgeTranslationReloadKey, setBadgeTranslationReloadKey] = useState(0)
+  const [badgeTranslationChallengeId, setBadgeTranslationChallengeId] =
+    useState<string | undefined>()
+  const badgeTranslationLock = useRef(false)
+  const activeBadgeDraft = foreignLocale
+    ? badgeTranslationDrafts[foreignLocale]
+    : undefined
+  const activeBadgeSaved = foreignLocale
+    ? savedBadgeTranslations[foreignLocale]
+    : undefined
+  const badgeTranslationDirty = FOREIGN_LOCALES.some((lang) =>
+    BADGE_TRANSLATION_FIELDS.some(
+      (field) =>
+        (badgeTranslationDrafts[lang]?.[field] ?? '').trim() !==
+        (savedBadgeTranslations[lang]?.[field] ?? '').trim(),
+    ),
+  )
+  const activeBadgeDirty =
+    !!activeBadgeDraft &&
+    !!activeBadgeSaved &&
+    BADGE_TRANSLATION_FIELDS.some(
+      (field) =>
+        activeBadgeDraft[field].trim() !== activeBadgeSaved[field].trim(),
+    )
+  const anyCommonBusy =
+    saving ||
+    coverSaving ||
+    coverDeleting ||
+    coverPositionSaving ||
+    badgeSaving ||
+    badgeImageSaving ||
+    badgeImageDeleting
+  const badgeOriginalDirty =
+    !!challenge &&
+    (badgeName.trim() !== (challenge.badgeName ?? '').trim() ||
+      badgeDescription.trim() !== (challenge.badgeDescription ?? '').trim())
+  const translationDisabled =
+    translationLoading ||
+    translationSaving ||
+    translationError ||
+    translationChallengeId !== challengeId ||
+    !activeDraft ||
+    badgeTranslationSaving ||
+    anyCommonBusy
+
+  function editTranslation(field: TranslationField, value: string) {
+    if (!foreignLocale || translationDisabled) return
+    const lang = foreignLocale
+    setTranslationDrafts((previous) => {
+      const draft = previous[lang]
+      return draft
+        ? { ...previous, [lang]: { ...draft, [field]: value } }
+        : previous
+    })
+    setTranslationSavedLocale(null)
+  }
+
+  useEffect(() => {
+    if (!translationDirty && !translationSaving) return
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [translationDirty, translationSaving])
+
+  useEffect(() => {
+    if (!challengeId) return
+    const controller = new AbortController()
+    async function loadTranslations() {
+      setTranslationLoading(true)
+      setTranslationError(false)
+      setTranslationSavedLocale(null)
+      try {
+        const token = sessionStorage.getItem('accessToken')
+        if (!token) {
+          router.replace('/login')
+          return
+        }
+        const response = await fetch(
+          `${API_BASE_URL}/challenges/${challengeId}/translations`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+            signal: controller.signal,
+          },
+        )
+        if (controller.signal.aborted) return
+        if (response.status === 401) {
+          handleUnauthorized()
+          return
+        }
+        if (!response.ok) throw new Error('Translation load failed')
+        const data: unknown = await response.json()
+        if (controller.signal.aborted) return
+        if (
+          !isObject(data) ||
+          data.challengeId !== Number(challengeId) ||
+          !Array.isArray(data.translations)
+        ) {
+          throw new Error('Invalid translation response')
+        }
+        const records: unknown[] = data.translations
+        const next: Partial<Record<ForeignLocale, TranslationDraft>> = {}
+        for (const lang of FOREIGN_LOCALES) {
+          const matches = records.filter(
+            (item) => isObject(item) && item.locale === lang,
+          )
+          if (matches.length !== 1)
+            throw new Error('Invalid translation records')
+          next[lang] = parseTranslationDraft(matches[0], lang)
+        }
+        setSavedTranslations(next)
+        setTranslationDrafts(next)
+        setTranslationChallengeId(challengeId)
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          console.warn('Challenge translation load failed', err)
+          setTranslationError(true)
+        }
+      } finally {
+        if (!controller.signal.aborted) setTranslationLoading(false)
+      }
+    }
+    void loadTranslations()
+    return () => controller.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [challengeId, router, translationReloadKey])
+
+  async function saveTranslation() {
+    if (
+      !challenge ||
+      !challengeId ||
+      !foreignLocale ||
+      !activeDraft ||
+      !activeSaved ||
+      !activeDirty ||
+      translationDisabled ||
+      translationLock.current ||
+      badgeTranslationLock.current ||
+      !['DRAFT', 'ACTIVE', 'PAUSED'].includes(challenge.status)
+    )
+      return
+    const lang = foreignLocale
+    const body: Partial<Record<TranslationField, string | null>> = {}
+    for (const field of TRANSLATION_FIELDS) {
+      const value = activeDraft[field].trim()
+      if (value !== activeSaved[field].trim()) body[field] = value || null
+    }
+    const token = getAccessToken()
+    if (!token) return
+    translationLock.current = true
+    setTranslationSaving(true)
+    setTranslationSavedLocale(null)
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/challenges/${challengeId}/translations/${encodeURIComponent(lang)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+      )
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
+      if (!response.ok) throw new Error('Translation save failed')
+      const data: unknown = await response.json()
+      if (!isObject(data) || data.challengeId !== Number(challengeId))
+        throw new Error('Invalid saved translation')
+      const saved = parseTranslationDraft(data.translation, lang)
+      setSavedTranslations((previous) => ({ ...previous, [lang]: saved }))
+      setTranslationDrafts((previous) => ({ ...previous, [lang]: saved }))
+      setTranslationSavedLocale(lang)
+    } catch (err) {
+      console.warn('Challenge translation save failed', err)
+      setTranslationError(true)
+    } finally {
+      translationLock.current = false
+      setTranslationSaving(false)
+    }
+  }
+
+  function reloadTranslations() {
+    if (
+      translationSaving ||
+      translationLoading ||
+      badgeTranslationSaving ||
+      anyCommonBusy
+    )
+      return
+    if (translationDirty && !window.confirm(copy.leave)) return
+    setTranslationReloadKey((previous) => previous + 1)
+  }
+
+  function discardTranslation() {
+    if (!foreignLocale || !activeSaved || translationDisabled) return
+    if (!window.confirm(copy.leave)) return
+    setTranslationDrafts((previous) => ({
+      ...previous,
+      [foreignLocale]: { ...activeSaved },
+    }))
+    setTranslationSavedLocale(null)
+  }
+
+  const badgeTranslationDisabled =
+    badgeTranslationLoading ||
+    badgeTranslationSaving ||
+    badgeTranslationError ||
+    badgeTranslationChallengeId !== challengeId ||
+    !activeBadgeDraft ||
+    translationSaving ||
+    badgeOriginalDirty ||
+    anyCommonBusy
+
+  function editBadgeTranslation(field: BadgeTranslationField, value: string) {
+    if (!foreignLocale || badgeTranslationDisabled) return
+    const lang = foreignLocale
+    setBadgeTranslationDrafts((previous) => {
+      const draft = previous[lang]
+      return draft
+        ? { ...previous, [lang]: { ...draft, [field]: value } }
+        : previous
+    })
+    setBadgeTranslationSavedLocale(null)
+  }
+
+  useEffect(() => {
+    if (
+      !badgeTranslationDirty &&
+      !badgeTranslationSaving &&
+      !badgeOriginalDirty
+    )
+      return
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [badgeTranslationDirty, badgeTranslationSaving, badgeOriginalDirty])
+
+  useEffect(() => {
+    if (!challengeId) return
+    const controller = new AbortController()
+    async function loadBadgeTranslations() {
+      setBadgeTranslationLoading(true)
+      setBadgeTranslationError(false)
+      setBadgeTranslationSavedLocale(null)
+      try {
+        const token = sessionStorage.getItem('accessToken')
+        if (!token) {
+          router.replace('/login')
+          return
+        }
+        const response = await fetch(
+          `${API_BASE_URL}/challenges/${challengeId}/badge-translations`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+            signal: controller.signal,
+          },
+        )
+        if (controller.signal.aborted) return
+        if (response.status === 401) {
+          handleUnauthorized()
+          return
+        }
+        if (!response.ok) throw new Error('Translation load failed')
+        const data: unknown = await response.json()
+        if (controller.signal.aborted) return
+        if (
+          !isObject(data) ||
+          data.challengeId !== Number(challengeId) ||
+          !Array.isArray(data.translations)
+        ) {
+          throw new Error('Invalid translation response')
+        }
+        const records: unknown[] = data.translations
+        const next: Partial<Record<ForeignLocale, BadgeTranslationDraft>> = {}
+        for (const lang of FOREIGN_LOCALES) {
+          const matches = records.filter(
+            (item) => isObject(item) && item.locale === lang,
+          )
+          if (matches.length !== 1)
+            throw new Error('Invalid translation records')
+          next[lang] = parseBadgeTranslationDraft(matches[0], lang)
+        }
+        setSavedBadgeTranslations(next)
+        setBadgeTranslationDrafts(next)
+        setBadgeTranslationChallengeId(challengeId)
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          console.warn('Badge translation load failed', err)
+          setBadgeTranslationError(true)
+        }
+      } finally {
+        if (!controller.signal.aborted) setBadgeTranslationLoading(false)
+      }
+    }
+    void loadBadgeTranslations()
+    return () => controller.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [challengeId, router, badgeTranslationReloadKey])
+
+  async function saveBadgeTranslation() {
+    if (
+      !challenge ||
+      !challengeId ||
+      !foreignLocale ||
+      !activeBadgeDraft ||
+      !activeBadgeSaved ||
+      !activeBadgeDirty ||
+      badgeTranslationDisabled ||
+      badgeTranslationLock.current ||
+      translationLock.current ||
+      !['DRAFT', 'ACTIVE', 'PAUSED'].includes(challenge.status)
+    )
+      return
+    const lang = foreignLocale
+    const body: Partial<Record<BadgeTranslationField, string | null>> = {}
+    for (const field of BADGE_TRANSLATION_FIELDS) {
+      const value = activeBadgeDraft[field].trim()
+      if (value !== activeBadgeSaved[field].trim()) body[field] = value || null
+    }
+    for (const field of BADGE_TRANSLATION_FIELDS) {
+      const value = body[field]
+      const original =
+        field === 'name' ? challenge.badgeName : challenge.badgeDescription
+      if (value && !original?.trim()) return
+    }
+    const token = getAccessToken()
+    if (!token) return
+    badgeTranslationLock.current = true
+    setBadgeTranslationSaving(true)
+    setBadgeTranslationSavedLocale(null)
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/challenges/${challengeId}/badge-translations/${encodeURIComponent(lang)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+      )
+      if (response.status === 401) {
+        handleUnauthorized()
+        return
+      }
+      if (!response.ok) throw new Error('Translation save failed')
+      const data: unknown = await response.json()
+      if (!isObject(data) || data.challengeId !== Number(challengeId))
+        throw new Error('Invalid saved translation')
+      const saved = parseBadgeTranslationDraft(data.translation, lang)
+      setSavedBadgeTranslations((previous) => ({ ...previous, [lang]: saved }))
+      setBadgeTranslationDrafts((previous) => ({ ...previous, [lang]: saved }))
+      setBadgeTranslationSavedLocale(lang)
+    } catch (err) {
+      console.warn('Badge translation save failed', err)
+      setBadgeTranslationError(true)
+    } finally {
+      badgeTranslationLock.current = false
+      setBadgeTranslationSaving(false)
+    }
+  }
+
+  function reloadBadgeTranslations() {
+    if (
+      badgeTranslationSaving ||
+      badgeTranslationLoading ||
+      translationSaving ||
+      anyCommonBusy
+    )
+      return
+    if (badgeTranslationDirty && !window.confirm(copy.leave)) return
+    setBadgeTranslationReloadKey((previous) => previous + 1)
+  }
+
+  function discardBadgeTranslation() {
+    if (
+      !foreignLocale ||
+      !activeBadgeSaved ||
+      badgeTranslationSaving ||
+      badgeTranslationLoading ||
+      anyCommonBusy ||
+      translationSaving
+    )
+      return
+    if (!window.confirm(copy.leave)) return
+    setBadgeTranslationDrafts((previous) => ({
+      ...previous,
+      [foreignLocale]: { ...activeBadgeSaved },
+    }))
+    setBadgeTranslationSavedLocale(null)
+  }
+
+  function guardLeave(event: ReactMouseEvent<HTMLAnchorElement>) {
+    if (
+      translationSaving ||
+      badgeTranslationSaving ||
+      anyCommonBusy ||
+      ((translationDirty || badgeTranslationDirty || badgeOriginalDirty) &&
+        !window.confirm(copy.leave))
+    ) {
+      event.preventDefault()
+    }
+  }
 
   useEffect(() => {
     async function loadChallenge() {
       if (!challengeId) {
-        setError('Challenge 정보를 확인할 수 없습니다.')
+        setError('invalidChallenge')
 
         setLoading(false)
         return
@@ -254,11 +984,7 @@ export default function EditInstitutionChallengePage() {
         const data = await response.json().catch(() => null)
 
         if (!response.ok) {
-          const message = Array.isArray(data?.message)
-            ? data.message.join(', ')
-            : data?.message
-
-          throw new Error(message ?? 'Challenge 정보를 불러오지 못했습니다.')
+          throw localizedApiError(data, 'loadFailed', response.status)
         }
 
         const detailData = data as ChallengeDetailResponse
@@ -307,11 +1033,7 @@ export default function EditInstitutionChallengePage() {
 
         setCoverPositionY(challengeData.coverPositionY ?? 50)
       } catch (err) {
-        if (err instanceof Error) {
-          setError(err.message)
-        } else {
-          setError('Challenge 정보를 불러오는 중 오류가 발생했습니다.')
-        }
+        setError(getLocalizedErrorKey(err, 'loadError'))
       } finally {
         setLoading(false)
       }
@@ -434,9 +1156,7 @@ export default function EditInstitutionChallengePage() {
       setSelectedCoverImage(null)
       setCoverPreviewUrl(null)
 
-      setCoverError(
-        '대표사진은 JPG, JPEG, PNG, WEBP 파일만 선택할 수 있습니다.',
-      )
+      setCoverError('coverInvalidImage')
 
       return
     }
@@ -447,7 +1167,7 @@ export default function EditInstitutionChallengePage() {
       setSelectedCoverImage(null)
       setCoverPreviewUrl(null)
 
-      setCoverError('비어 있는 이미지는 선택할 수 없습니다.')
+      setCoverError('emptyImage')
 
       return
     }
@@ -458,7 +1178,7 @@ export default function EditInstitutionChallengePage() {
       setSelectedCoverImage(null)
       setCoverPreviewUrl(null)
 
-      setCoverError('Challenge 대표사진은 최대 10MB까지 등록할 수 있습니다.')
+      setCoverError('coverTooLarge')
 
       return
     }
@@ -516,20 +1236,25 @@ export default function EditInstitutionChallengePage() {
    * 대표사진 초점 위치만 저장한다.
    */
   async function handleSaveCoverPosition() {
+    if (
+      anyCommonBusy ||
+      translationSaving ||
+      badgeTranslationSaving ||
+      badgeTranslationLock.current
+    )
+      return
     if (!challenge || !challengeId) {
       return
     }
 
     if (!challenge.hasCoverImage) {
-      setCoverError('초점을 설정할 대표사진이 없습니다.')
+      setCoverError('coverMissingFocus')
 
       return
     }
 
     if (selectedCoverImage) {
-      setCoverError(
-        '새 대표사진을 선택한 경우 대표사진 등록 또는 교체 버튼을 눌러주세요. 사진과 초점이 함께 저장됩니다.',
-      )
+      setCoverError('coverSelectSave')
 
       return
     }
@@ -540,9 +1265,7 @@ export default function EditInstitutionChallengePage() {
       challenge.status === 'PAUSED'
 
     if (!coverEditable) {
-      setCoverError(
-        '종료되거나 보관된 Challenge의 대표사진 초점은 변경할 수 없습니다.',
-      )
+      setCoverError('coverFocusLocked')
 
       return
     }
@@ -586,13 +1309,7 @@ export default function EditInstitutionChallengePage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
-
-        throw new Error(
-          message ?? 'Challenge 대표사진 초점 저장에 실패했습니다.',
-        )
+        throw localizedApiError(data, 'coverFocusFailed', response.status)
       }
 
       if (data?.challenge) {
@@ -603,13 +1320,9 @@ export default function EditInstitutionChallengePage() {
         setCoverPositionY(data.challenge.coverPositionY ?? 50)
       }
 
-      setCoverMessage('Challenge 대표사진 초점이 저장되었습니다.')
+      setCoverMessage('coverFocusSaved')
     } catch (err) {
-      if (err instanceof Error) {
-        setCoverError(err.message)
-      } else {
-        setCoverError('Challenge 대표사진 초점 저장 중 오류가 발생했습니다.')
-      }
+      setCoverError(getLocalizedErrorKey(err, 'coverFocusError'))
     } finally {
       setCoverPositionSaving(false)
     }
@@ -619,8 +1332,15 @@ export default function EditInstitutionChallengePage() {
    * 새 대표사진 등록 또는 기존 사진 교체
    */
   async function handleSaveCoverImage() {
+    if (
+      anyCommonBusy ||
+      translationSaving ||
+      badgeTranslationSaving ||
+      badgeTranslationLock.current
+    )
+      return
     if (!challenge || !challengeId || !selectedCoverImage) {
-      setCoverError('등록할 대표사진을 선택해주세요.')
+      setCoverError('coverSelectRequired')
 
       return
     }
@@ -631,9 +1351,7 @@ export default function EditInstitutionChallengePage() {
       challenge.status === 'PAUSED'
 
     if (!coverEditable) {
-      setCoverError(
-        '종료되거나 보관된 Challenge의 대표사진은 변경할 수 없습니다.',
-      )
+      setCoverError('coverLocked')
 
       return
     }
@@ -649,6 +1367,8 @@ export default function EditInstitutionChallengePage() {
     setCoverError('')
 
     setCoverMessage('')
+
+    let coverUploaded = false
 
     try {
       const formData = new FormData()
@@ -676,12 +1396,10 @@ export default function EditInstitutionChallengePage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
-
-        throw new Error(message ?? 'Challenge 대표사진 저장에 실패했습니다.')
+        throw localizedApiError(data, 'coverSaveFailed', response.status)
       }
+
+      coverUploaded = true
 
       /*
        * 사진 저장 자체는 이미 성공했다.
@@ -709,6 +1427,8 @@ export default function EditInstitutionChallengePage() {
       /*
        * 새 대표사진 초점도 이어서 저장한다.
        */
+      setCoverMessage('coverSaved')
+
       const positionResponse = await fetch(
         `${API_BASE_URL}/challenges/${challengeId}`,
         {
@@ -735,19 +1455,17 @@ export default function EditInstitutionChallengePage() {
       const positionData = await positionResponse.json().catch(() => null)
 
       if (!positionResponse.ok) {
-        const message = Array.isArray(positionData?.message)
-          ? positionData.message.join(', ')
-          : positionData?.message
-
-        setCoverMessage(
-          data?.message ?? 'Challenge 대표사진은 정상적으로 저장되었습니다.',
-        )
-
-        setCoverError(
-          message
-            ? `대표사진은 저장되었지만 초점 저장에 실패했습니다. ${message}`
-            : '대표사진은 저장되었지만 초점 저장에 실패했습니다. 사진을 다시 선택할 필요 없이 초점만 다시 저장해주세요.',
-        )
+        setCoverMessage('coverSaved')
+        console.warn('Cover focus save failed:', {
+          statusCode: positionResponse.status,
+          code: getApiErrorCode(positionData),
+          message: getApiErrorMessage(positionData),
+        })
+        setCoverError({
+          fallbackKey: 'coverPartialFailure',
+          apiData: positionData,
+          keepFallback: true,
+        })
 
         return
       }
@@ -761,15 +1479,14 @@ export default function EditInstitutionChallengePage() {
       }
 
       setCoverMessage(
-        challenge.hasCoverImage
-          ? 'Challenge 대표사진과 초점이 교체되었습니다.'
-          : 'Challenge 대표사진과 초점이 등록되었습니다.',
+        challenge.hasCoverImage ? 'coverReplaced' : 'coverRegistered',
       )
     } catch (err) {
-      if (err instanceof Error) {
-        setCoverError(err.message)
+      if (coverUploaded) {
+        setCoverMessage('coverSaved')
+        setCoverError(getLocalizedErrorKey(err, 'coverPartialFailure'))
       } else {
-        setCoverError('Challenge 대표사진 저장 중 오류가 발생했습니다.')
+        setCoverError(getLocalizedErrorKey(err, 'coverSaveError'))
       }
     } finally {
       setCoverSaving(false)
@@ -780,12 +1497,19 @@ export default function EditInstitutionChallengePage() {
    * 현재 등록된 대표사진 삭제
    */
   async function handleDeleteCoverImage() {
+    if (
+      anyCommonBusy ||
+      translationSaving ||
+      badgeTranslationSaving ||
+      badgeTranslationLock.current
+    )
+      return
     if (!challenge || !challengeId) {
       return
     }
 
     if (!challenge.hasCoverImage) {
-      setCoverError('삭제할 대표사진이 없습니다.')
+      setCoverError('coverNothingToDelete')
 
       return
     }
@@ -796,16 +1520,12 @@ export default function EditInstitutionChallengePage() {
       challenge.status === 'PAUSED'
 
     if (!coverEditable) {
-      setCoverError(
-        '종료되거나 보관된 Challenge의 대표사진은 삭제할 수 없습니다.',
-      )
+      setCoverError('coverDeleteLocked')
 
       return
     }
 
-    const confirmed = window.confirm(
-      '현재 등록된 Challenge 대표사진을 삭제하시겠습니까?',
-    )
+    const confirmed = window.confirm(t('confirmCoverDelete'))
 
     if (!confirmed) {
       return
@@ -843,11 +1563,7 @@ export default function EditInstitutionChallengePage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
-
-        throw new Error(message ?? 'Challenge 대표사진 삭제에 실패했습니다.')
+        throw localizedApiError(data, 'coverDeleteFailed', response.status)
       }
 
       if (data?.challenge) {
@@ -874,13 +1590,9 @@ export default function EditInstitutionChallengePage() {
         input.value = ''
       }
 
-      setCoverMessage(data?.message ?? 'Challenge 대표사진이 삭제되었습니다.')
+      setCoverMessage('coverDeleted')
     } catch (err) {
-      if (err instanceof Error) {
-        setCoverError(err.message)
-      } else {
-        setCoverError('Challenge 대표사진 삭제 중 오류가 발생했습니다.')
-      }
+      setCoverError(getLocalizedErrorKey(err, 'coverDeleteError'))
     } finally {
       setCoverDeleting(false)
     }
@@ -906,9 +1618,7 @@ export default function EditInstitutionChallengePage() {
 
       setBadgePreviewUrl(null)
 
-      setBadgeError(
-        '완료 배지 이미지는 JPG, JPEG, PNG, WEBP 파일만 선택할 수 있습니다.',
-      )
+      setBadgeError('badgeInvalidImage')
 
       return
     }
@@ -920,7 +1630,7 @@ export default function EditInstitutionChallengePage() {
 
       setBadgePreviewUrl(null)
 
-      setBadgeError('비어 있는 이미지는 선택할 수 없습니다.')
+      setBadgeError('emptyImage')
 
       return
     }
@@ -932,7 +1642,7 @@ export default function EditInstitutionChallengePage() {
 
       setBadgePreviewUrl(null)
 
-      setBadgeError('완료 배지 이미지는 최대 10MB까지 등록할 수 있습니다.')
+      setBadgeError('badgeTooLarge')
 
       return
     }
@@ -1013,70 +1723,75 @@ export default function EditInstitutionChallengePage() {
    * 이미지 크기 / 이미지 위치 저장
    */
   async function handleSaveBadgeSettings() {
+    if (
+      anyCommonBusy ||
+      translationSaving ||
+      badgeTranslationSaving ||
+      badgeTranslationLock.current
+    )
+      return
     if (!challenge || !challengeId) {
       return
     }
 
     if (challenge.status === 'ACTIVE') {
-      setBadgeError(
-        '운영 중인 Challenge의 완료 배지 설정은 변경할 수 없습니다. 먼저 운영을 일시 중단해주세요.',
-      )
+      setBadgeError('badgeActiveLocked')
 
       return
     }
 
     if (challenge.status === 'ENDED' || challenge.status === 'ARCHIVED') {
-      setBadgeError(
-        '종료되거나 보관된 Challenge의 완료 배지는 수정할 수 없습니다.',
-      )
+      setBadgeError('badgeClosedLocked')
 
       return
     }
 
     if (difficulty === null) {
-      setBadgeError('Challenge 난이도를 선택해주세요.')
+      setBadgeError('difficultyRequired')
 
       return
     }
 
     if (!/^#[0-9A-Fa-f]{6}$/.test(badgeBorderColor)) {
-      setBadgeError('배지 테두리 색상을 올바른 HEX 색상으로 선택해주세요.')
+      setBadgeError('colorInvalid')
 
       return
     }
 
-    if (!badgeName.trim()) {
-      setBadgeError('배지 이름을 입력해주세요.')
+    if (badgeTranslationDirty || (foreignLocale && badgeOriginalDirty)) return
+
+    if (!foreignLocale && !badgeName.trim()) {
+      setBadgeError('badgeNameRequired')
 
       return
     }
 
-    if (!badgeDescription.trim()) {
-      setBadgeError('배지 설명을 입력해주세요.')
+    if (!foreignLocale && !badgeDescription.trim()) {
+      setBadgeError('badgeDescriptionRequired')
 
       return
     }
 
     if (badgeCenterType === 'ICON' && !badgeIcon) {
-      setBadgeError('배지 중앙 아이콘을 선택해주세요.')
+      setBadgeError('iconRequired')
 
       return
     }
 
     if (badgeImageScale < 40 || badgeImageScale > 100) {
-      setBadgeError('배지 이미지 크기는 40%에서 100% 사이여야 합니다.')
+      setBadgeError('scaleInvalid')
 
       return
     }
 
     if (badgeImagePositionX < 0 || badgeImagePositionX > 100) {
-      setBadgeError('배지 이미지 가로 위치는 0%에서 100% 사이여야 합니다.')
+      setBadgeError('positionXInvalid')
 
       return
     }
 
     if (badgeImagePositionY < 0 || badgeImagePositionY > 100) {
-      setBadgeError('배지 이미지 세로 위치는 0%에서 100% 사이여야 합니다.')
+      setBadgeError('positionYInvalid')
 
       return
     }
@@ -1110,8 +1825,12 @@ export default function EditInstitutionChallengePage() {
             badgeBorderColor,
             badgeCenterType,
             badgeIcon: badgeCenterType === 'ICON' ? badgeIcon : null,
-            badgeName: badgeName.trim(),
-            badgeDescription: badgeDescription.trim(),
+            ...(!foreignLocale
+              ? {
+                  badgeName: badgeName.trim(),
+                  badgeDescription: badgeDescription.trim(),
+                }
+              : {}),
 
             badgeImageScale,
             badgeImagePositionX,
@@ -1128,11 +1847,7 @@ export default function EditInstitutionChallengePage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
-
-        throw new Error(message ?? '완료 배지 설정 저장에 실패했습니다.')
+        throw localizedApiError(data, 'badgeSaveFailed', response.status)
       }
 
       if (data?.challenge) {
@@ -1157,13 +1872,11 @@ export default function EditInstitutionChallengePage() {
         setBadgeImagePositionY(data.challenge.badgeImagePositionY ?? 50)
       }
 
-      setBadgeMessage('완료 배지 설정이 저장되었습니다.')
+      if (!foreignLocale)
+        setBadgeTranslationReloadKey((previous) => previous + 1)
+      setBadgeMessage('badgeSaved')
     } catch (err) {
-      if (err instanceof Error) {
-        setBadgeError(err.message)
-      } else {
-        setBadgeError('완료 배지 설정 저장 중 오류가 발생했습니다.')
-      }
+      setBadgeError(getLocalizedErrorKey(err, 'badgeSaveError'))
     } finally {
       setBadgeSaving(false)
     }
@@ -1173,24 +1886,27 @@ export default function EditInstitutionChallengePage() {
    * 배지 중앙 이미지 업로드 / 교체
    */
   async function handleSaveBadgeImage() {
+    if (
+      anyCommonBusy ||
+      translationSaving ||
+      badgeTranslationSaving ||
+      badgeTranslationLock.current
+    )
+      return
     if (!challenge || !challengeId || !selectedBadgeImage) {
-      setBadgeError('등록할 완료 배지 이미지를 선택해주세요.')
+      setBadgeError('badgeImageRequired')
 
       return
     }
 
     if (challenge.status === 'ACTIVE') {
-      setBadgeError(
-        '운영 중인 Challenge의 완료 배지 이미지는 변경할 수 없습니다. 먼저 운영을 일시 중단해주세요.',
-      )
+      setBadgeError('badgeImageActiveLocked')
 
       return
     }
 
     if (challenge.status === 'ENDED' || challenge.status === 'ARCHIVED') {
-      setBadgeError(
-        '종료되거나 보관된 Challenge의 완료 배지는 수정할 수 없습니다.',
-      )
+      setBadgeError('badgeClosedLocked')
 
       return
     }
@@ -1233,11 +1949,7 @@ export default function EditInstitutionChallengePage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
-
-        throw new Error(message ?? '완료 배지 이미지 저장에 실패했습니다.')
+        throw localizedApiError(data, 'badgeImageSaveFailed', response.status)
       }
 
       if (data?.challenge) {
@@ -1264,15 +1976,11 @@ export default function EditInstitutionChallengePage() {
 
       setBadgeMessage(
         challenge.hasBadgeCenterImage
-          ? '완료 배지 이미지가 교체되었습니다.'
-          : '완료 배지 이미지가 등록되었습니다.',
+          ? 'badgeImageReplaced'
+          : 'badgeImageRegistered',
       )
     } catch (err) {
-      if (err instanceof Error) {
-        setBadgeError(err.message)
-      } else {
-        setBadgeError('완료 배지 이미지 저장 중 오류가 발생했습니다.')
-      }
+      setBadgeError(getLocalizedErrorKey(err, 'badgeImageSaveError'))
     } finally {
       setBadgeImageSaving(false)
     }
@@ -1282,35 +1990,36 @@ export default function EditInstitutionChallengePage() {
    * 현재 배지 중앙 이미지 제거
    */
   async function handleDeleteBadgeImage() {
+    if (
+      anyCommonBusy ||
+      translationSaving ||
+      badgeTranslationSaving ||
+      badgeTranslationLock.current
+    )
+      return
     if (!challenge || !challengeId) {
       return
     }
 
     if (!challenge.hasBadgeCenterImage) {
-      setBadgeError('삭제할 완료 배지 이미지가 없습니다.')
+      setBadgeError('badgeImageNothingToDelete')
 
       return
     }
 
     if (challenge.status === 'ACTIVE') {
-      setBadgeError(
-        '운영 중인 Challenge의 완료 배지 이미지는 삭제할 수 없습니다. 먼저 운영을 일시 중단해주세요.',
-      )
+      setBadgeError('badgeImageDeleteLocked')
 
       return
     }
 
     if (challenge.status === 'ENDED' || challenge.status === 'ARCHIVED') {
-      setBadgeError(
-        '종료되거나 보관된 Challenge의 완료 배지는 수정할 수 없습니다.',
-      )
+      setBadgeError('badgeClosedLocked')
 
       return
     }
 
-    const confirmed = window.confirm(
-      '현재 완료 배지 중앙 이미지를 삭제하시겠습니까?',
-    )
+    const confirmed = window.confirm(t('confirmBadgeDelete'))
 
     if (!confirmed) {
       return
@@ -1348,11 +2057,7 @@ export default function EditInstitutionChallengePage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
-
-        throw new Error(message ?? '완료 배지 이미지 삭제에 실패했습니다.')
+        throw localizedApiError(data, 'badgeImageDeleteFailed', response.status)
       }
 
       if (data?.challenge) {
@@ -1375,13 +2080,9 @@ export default function EditInstitutionChallengePage() {
         input.value = ''
       }
 
-      setBadgeMessage(data?.message ?? '완료 배지 이미지가 삭제되었습니다.')
+      setBadgeMessage('badgeImageDeleted')
     } catch (err) {
-      if (err instanceof Error) {
-        setBadgeError(err.message)
-      } else {
-        setBadgeError('완료 배지 이미지 삭제 중 오류가 발생했습니다.')
-      }
+      setBadgeError(getLocalizedErrorKey(err, 'badgeImageDeleteError'))
     } finally {
       setBadgeImageDeleting(false)
     }
@@ -1403,15 +2104,27 @@ export default function EditInstitutionChallengePage() {
       challenge.status === 'PAUSED'
 
     if (!challengeEditable) {
-      setSaveError('종료되거나 보관된 Challenge는 수정할 수 없습니다.')
+      setSaveError('challengeLocked')
 
       return
     }
 
+    if (
+      translationDirty ||
+      badgeTranslationDirty ||
+      badgeOriginalDirty ||
+      translationSaving ||
+      badgeTranslationSaving ||
+      anyCommonBusy ||
+      translationLock.current ||
+      badgeTranslationLock.current
+    )
+      return
+
     const trimmedTitle = title.trim()
 
-    if (trimmedTitle.length < 2) {
-      setSaveError('Challenge 제목은 최소 2자 이상 입력해주세요.')
+    if (!foreignLocale && trimmedTitle.length < 2) {
+      setSaveError('titleTooShort')
 
       return
     }
@@ -1425,7 +2138,7 @@ export default function EditInstitutionChallengePage() {
       endAt &&
       new Date(startAt) >= new Date(endAt)
     ) {
-      setSaveError('운영 종료 일시는 운영 시작 일시보다 이후여야 합니다.')
+      setSaveError('invalidPeriod')
 
       return
     }
@@ -1435,9 +2148,7 @@ export default function EditInstitutionChallengePage() {
       endAt &&
       new Date(endAt) <= new Date()
     ) {
-      setSaveError(
-        '운영을 다시 시작하려면 운영 종료 일시는 현재보다 이후여야 합니다.',
-      )
+      setSaveError('endMustBeFuture')
 
       return
     }
@@ -1454,19 +2165,20 @@ export default function EditInstitutionChallengePage() {
 
     try {
       const body: {
-        title: string
-        description: string | null
-        region: string | null
+        title?: string
+        description?: string | null
+        region?: string | null
         routeMode: ChallengeRouteMode
         startAt?: string | null
         endAt?: string | null
       } = {
-        title: trimmedTitle,
-
-        description: description.trim() || null,
-
-        region: region.trim() || null,
-
+        ...(!foreignLocale
+          ? {
+              title: trimmedTitle,
+              description: description.trim() || null,
+              region: region.trim() || null,
+            }
+          : {}),
         routeMode,
       }
 
@@ -1503,20 +2215,12 @@ export default function EditInstitutionChallengePage() {
       const data = await response.json().catch(() => null)
 
       if (!response.ok) {
-        const message = Array.isArray(data?.message)
-          ? data.message.join(', ')
-          : data?.message
-
-        throw new Error(message ?? 'Challenge 수정에 실패했습니다.')
+        throw localizedApiError(data, 'saveFailed', response.status)
       }
 
       router.push(`/institution/challenges/${challengeId}`)
     } catch (err) {
-      if (err instanceof Error) {
-        setSaveError(err.message)
-      } else {
-        setSaveError('Challenge 수정 중 오류가 발생했습니다.')
-      }
+      setSaveError(getLocalizedErrorKey(err, 'saveError'))
     } finally {
       setSaving(false)
     }
@@ -1525,19 +2229,19 @@ export default function EditInstitutionChallengePage() {
   function getStatusLabel(status: ChallengeStatus) {
     switch (status) {
       case 'DRAFT':
-        return '준비 중'
+        return detailT('statuses.DRAFT')
 
       case 'ACTIVE':
-        return '운영 중'
+        return detailT('statuses.OPEN')
 
       case 'PAUSED':
-        return '운영 중단'
+        return detailT('statuses.PAUSED')
 
       case 'ENDED':
-        return '운영 종료'
+        return detailT('statuses.ENDED')
 
       case 'ARCHIVED':
-        return '보관'
+        return detailT('statuses.ARCHIVED')
 
       default:
         return status
@@ -1569,9 +2273,7 @@ export default function EditInstitutionChallengePage() {
   if (loading) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 px-6">
-        <p className="font-semibold text-slate-500">
-          Challenge 정보를 불러오는 중...
-        </p>
+        <p className="font-semibold text-slate-500">{detailT('loading')}</p>
       </main>
     )
   }
@@ -1581,18 +2283,18 @@ export default function EditInstitutionChallengePage() {
       <main className="flex min-h-screen items-center justify-center bg-slate-50 px-6">
         <div className="w-full max-w-xl rounded-3xl border border-red-200 bg-white p-8 shadow-sm">
           <h1 className="text-xl font-bold text-slate-900">
-            Challenge를 수정할 수 없습니다.
+            {t('accessDenied')}
           </h1>
 
           <p className="mt-3 text-red-600">
-            {error || 'Challenge 정보를 확인할 수 없습니다.'}
+            {renderError(error || 'invalidChallenge')}
           </p>
 
           <Link
             href="/institution/challenges"
             className="mt-6 inline-block font-bold text-sky-600"
           >
-            ← Challenge 관리로 돌아가기
+            {`← ${detailT('backList')}`}
           </Link>
         </div>
       </main>
@@ -1612,8 +2314,7 @@ export default function EditInstitutionChallengePage() {
     challenge.status === 'ACTIVE' ||
     challenge.status === 'PAUSED'
 
-  const coverBusy =
-    coverSaving || coverDeleting || coverPositionSaving || saving
+  const coverBusy = anyCommonBusy || translationSaving || badgeTranslationSaving
 
   const displayedCoverImageUrl = coverPreviewUrl ?? challenge.coverImageUrl
 
@@ -1623,9 +2324,24 @@ export default function EditInstitutionChallengePage() {
   const badgeEditable =
     challenge.status === 'DRAFT' || challenge.status === 'PAUSED'
 
-  const badgeBusy =
-    badgeSaving || badgeImageSaving || badgeImageDeleting || saving
+  const badgeBusy = anyCommonBusy || translationSaving || badgeTranslationSaving
 
+  const previewBadgeName =
+    foreignLocale &&
+    !badgeOriginalDirty &&
+    !badgeTranslationLoading &&
+    !badgeTranslationError &&
+    badgeName.trim()
+      ? activeBadgeDraft?.name.trim() || badgeName.trim()
+      : badgeName.trim()
+  const previewBadgeDescription =
+    foreignLocale &&
+    !badgeOriginalDirty &&
+    !badgeTranslationLoading &&
+    !badgeTranslationError &&
+    badgeDescription.trim()
+      ? activeBadgeDraft?.description.trim() || badgeDescription.trim()
+      : badgeDescription.trim()
   const badgeShape = getBadgeShape(activeMissionCount)
 
   const displayedBadgeImageUrl =
@@ -1640,9 +2356,10 @@ export default function EditInstitutionChallengePage() {
       <div className="mx-auto w-full max-w-3xl">
         <Link
           href={`/institution/challenges/${challenge.id}`}
+          onClick={guardLeave}
           className="text-sm font-bold text-slate-500 transition hover:text-slate-800"
         >
-          ← Challenge 상세로 돌아가기
+          {t('backDetail')}
         </Link>
 
         <div className="mt-6">
@@ -1661,52 +2378,38 @@ export default function EditInstitutionChallengePage() {
           </div>
 
           <h1 className="mt-3 text-3xl font-bold text-slate-900">
-            Challenge 기본 정보 수정
+            {t('title')}
           </h1>
 
-          <p className="mt-2 leading-7 text-slate-600">
-            Challenge 대표사진, 기본 정보, 추천 이동수단, 운영 일시와 완료
-            배지를 관리합니다.
-          </p>
+          <p className="mt-2 leading-7 text-slate-600">{t('description')}</p>
         </div>
 
         {challenge.status === 'ACTIVE' && (
           <div className="mt-8 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
-            <p className="font-bold text-emerald-700">
-              현재 운영 중인 Challenge입니다.
-            </p>
+            <p className="font-bold text-emerald-700">{t('activeTitle')}</p>
 
             <p className="mt-2 text-sm leading-6 text-emerald-700">
-              제목, 설명, 지역, 추천 이동수단, 대표사진과 대표사진 초점은 수정할
-              수 있지만 운영 기간과 완료 배지 설정은 변경할 수 없습니다. 배지
-              또는 운영기간을 변경하려면 먼저 Challenge 운영을 중단해주세요.
+              {t('activeNotice')}
             </p>
           </div>
         )}
 
         {challenge.status === 'PAUSED' && (
           <div className="mt-8 rounded-2xl border border-amber-200 bg-amber-50 p-5">
-            <p className="font-bold text-amber-800">
-              Challenge 운영이 일시 중단되어 있습니다.
-            </p>
+            <p className="font-bold text-amber-800">{t('pausedTitle')}</p>
 
             <p className="mt-2 text-sm leading-6 text-amber-700">
-              운영 중단 상태에서는 대표사진과 운영기간을 포함한 기본 정보,
-              Mission 구성과 완료 배지를 수정할 수 있습니다. 수정이 끝나면
-              Challenge 상세 화면에서 다시 운영할 수 있습니다.
+              {t('pausedNotice')}
             </p>
           </div>
         )}
 
         {(challenge.status === 'ENDED' || challenge.status === 'ARCHIVED') && (
           <div className="mt-8 rounded-2xl border border-red-200 bg-red-50 p-5">
-            <p className="font-bold text-red-700">
-              이 Challenge는 수정할 수 없습니다.
-            </p>
+            <p className="font-bold text-red-700">{t('closedTitle')}</p>
 
             <p className="mt-2 text-sm leading-6 text-red-700">
-              최종 종료되거나 보관된 Challenge의 정보와 대표사진은 기록 보존을
-              위해 변경할 수 없습니다.
+              {t('closedNotice')}
             </p>
           </div>
         )}
@@ -1720,16 +2423,16 @@ export default function EditInstitutionChallengePage() {
               </p>
 
               <h2 className="mt-2 text-xl font-bold text-slate-900">
-                Challenge 대표사진
+                {newT('cover.title')}
               </h2>
 
               <p className="mt-2 text-sm leading-6 text-slate-500">
-                Challenge 목록과 상세 화면에 표시되는 대표사진입니다.
+                {t('coverDescription')}
               </p>
             </div>
 
             <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-500">
-              {challenge.hasCoverImage ? '등록됨' : '미등록'}
+              {challenge.hasCoverImage ? t('registered') : t('unregistered')}
             </span>
           </div>
 
@@ -1747,7 +2450,7 @@ export default function EditInstitutionChallengePage() {
               }
               title={
                 displayedCoverImageUrl && coverEditable
-                  ? '사진에서 중심으로 보여줄 위치를 클릭하세요.'
+                  ? newT('cover.focusClickTitle')
                   : undefined
               }
             >
@@ -1755,7 +2458,11 @@ export default function EditInstitutionChallengePage() {
                 <>
                   <img
                     src={displayedCoverImageUrl}
-                    alt={`${challenge.title} 대표사진`}
+                    alt={publicT('coverAlt', {
+                      name: foreignLocale
+                        ? activeSaved?.title || challenge.title
+                        : challenge.title,
+                    })}
                     className="h-full w-full select-none object-cover"
                     style={{
                       objectPosition: `${coverPositionX}% ${coverPositionY}%`,
@@ -1778,7 +2485,7 @@ export default function EditInstitutionChallengePage() {
 
                   {coverEditable && (
                     <div className="pointer-events-none absolute right-4 top-4 rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-white backdrop-blur">
-                      사진을 클릭해 초점 지정
+                      {newT('cover.clickToFocus')}
                     </div>
                   )}
                 </>
@@ -1787,18 +2494,18 @@ export default function EditInstitutionChallengePage() {
                   <span className="text-5xl">🏞️</span>
 
                   <p className="mt-4 font-bold text-slate-500">
-                    등록된 대표사진이 없습니다.
+                    {t('coverEmpty')}
                   </p>
 
                   <p className="mt-1 text-sm text-slate-400">
-                    아래에서 사진을 선택할 수 있습니다.
+                    {t('coverEmptyHint')}
                   </p>
                 </div>
               )}
 
               {coverPreviewUrl && (
                 <div className="pointer-events-none absolute left-4 top-4 rounded-full bg-sky-600 px-3 py-1 text-xs font-bold text-white shadow">
-                  새 사진 미리보기
+                  {t('coverNewPreview')}
                 </div>
               )}
             </div>
@@ -1808,12 +2515,11 @@ export default function EditInstitutionChallengePage() {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
                     <p className="text-sm font-bold text-slate-800">
-                      대표사진 초점
+                      {newT('cover.focusTitle')}
                     </p>
 
                     <p className="mt-1 max-w-lg text-xs leading-5 text-slate-500">
-                      사진에서 중요한 대상을 클릭하세요. Challenge 화면에서
-                      사진이 잘릴 때 선택한 위치를 중심으로 표시합니다.
+                      {t('coverFocusDescription')}
                     </p>
                   </div>
 
@@ -1823,24 +2529,27 @@ export default function EditInstitutionChallengePage() {
                     disabled={!coverEditable || coverBusy}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                   >
-                    가운데로 초기화
+                    {newT('cover.resetFocus')}
                   </button>
                 </div>
 
                 <div className="mt-4 flex flex-wrap gap-2">
                   <span className="rounded-lg bg-sky-50 px-3 py-2 text-xs font-bold text-sky-700">
-                    가로 X {coverPositionX.toFixed(1)}%
+                    {newT('cover.positionX', {
+                      value: formatPercent(coverPositionX, 1),
+                    })}
                   </span>
 
                   <span className="rounded-lg bg-sky-50 px-3 py-2 text-xs font-bold text-sky-700">
-                    세로 Y {coverPositionY.toFixed(1)}%
+                    {newT('cover.positionY', {
+                      value: formatPercent(coverPositionY, 1),
+                    })}
                   </span>
                 </div>
 
                 {selectedCoverImage ? (
                   <p className="mt-3 text-xs font-semibold leading-5 text-sky-600">
-                    새 사진은 아래의 대표사진 등록 또는 교체 버튼을 누르면 현재
-                    초점도 함께 저장됩니다.
+                    {t('coverFocusSaveHint')}
                   </p>
                 ) : (
                   challenge.hasCoverImage && (
@@ -1851,8 +2560,8 @@ export default function EditInstitutionChallengePage() {
                       className="mt-4 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                     >
                       {coverPositionSaving
-                        ? '초점 저장 중...'
-                        : '초점 위치 저장'}
+                        ? t('coverFocusSaving')
+                        : t('coverFocusSave')}
                     </button>
                   )
                 )}
@@ -1867,7 +2576,7 @@ export default function EditInstitutionChallengePage() {
                   </p>
 
                   <p className="mt-1 text-xs text-slate-400">
-                    {(selectedCoverImage.size / (1024 * 1024)).toFixed(2)} MB
+                    {formatImageSize(selectedCoverImage.size)}
                   </p>
                 </div>
 
@@ -1877,7 +2586,7 @@ export default function EditInstitutionChallengePage() {
                   disabled={coverBusy}
                   className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  선택 취소
+                  {newT('cover.cancelSelection')}
                 </button>
               </div>
             )}
@@ -1902,7 +2611,9 @@ export default function EditInstitutionChallengePage() {
                     : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
                 }`}
               >
-                {challenge.hasCoverImage ? '다른 사진 선택' : '대표사진 선택'}
+                {challenge.hasCoverImage
+                  ? newT('cover.changeImage')
+                  : t('coverSelect')}
               </label>
 
               {selectedCoverImage && (
@@ -1913,10 +2624,10 @@ export default function EditInstitutionChallengePage() {
                   className="rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
                   {coverSaving
-                    ? '사진 저장 중...'
+                    ? t('coverSaving')
                     : challenge.hasCoverImage
-                      ? '대표사진 교체'
-                      : '대표사진 등록'}
+                      ? t('coverReplace')
+                      : t('coverRegister')}
                 </button>
               )}
 
@@ -1927,18 +2638,18 @@ export default function EditInstitutionChallengePage() {
                   disabled={!coverEditable || coverBusy}
                   className="rounded-xl border border-red-200 bg-white px-5 py-3 text-sm font-bold text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                 >
-                  {coverDeleting ? '사진 삭제 중...' : '대표사진 삭제'}
+                  {coverDeleting ? t('coverDeleting') : t('coverDelete')}
                 </button>
               )}
             </div>
 
             <p className="mt-3 text-xs leading-5 text-slate-500">
-              JPG, JPEG, PNG, WEBP · 최대 10MB
+              {newT('cover.fileLimit')}
             </p>
 
             {challenge.status === 'ACTIVE' && (
               <p className="mt-2 text-xs font-semibold text-emerald-600">
-                대표사진과 초점 위치는 운영 중에도 변경할 수 있습니다.
+                {t('coverActiveHint')}
               </p>
             )}
           </div>
@@ -1946,14 +2657,16 @@ export default function EditInstitutionChallengePage() {
           {coverMessage && (
             <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
               <p className="text-sm font-semibold text-emerald-700">
-                {coverMessage}
+                {t(coverMessage)}
               </p>
             </div>
           )}
 
           {coverError && (
             <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4">
-              <p className="text-sm font-semibold text-red-700">{coverError}</p>
+              <p className="text-sm font-semibold text-red-700">
+                {renderError(coverError)}
+              </p>
             </div>
           )}
         </section>
@@ -1967,14 +2680,17 @@ export default function EditInstitutionChallengePage() {
               </p>
 
               <h2 className="mt-2 text-xl font-bold text-slate-900">
-                완료 배지 설정
+                {t('badgeTitle')}
               </h2>
 
               <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500">
-                여행자가 Challenge의 현재 ACTIVE Mission을 모두 완료하면
-                지급되는 배지입니다. 배지 모양은 ACTIVE Mission 수에 따라
-                시스템이 자동으로 결정합니다.
+                {t('badgeIntro')}
               </p>
+              {foreignLocale && (
+                <p className="mt-2 text-xs text-slate-500">
+                  {copy.badgeOriginal} {badgeCopy.separate}
+                </p>
+              )}
             </div>
 
             <span
@@ -1984,19 +2700,18 @@ export default function EditInstitutionChallengePage() {
                   : 'bg-slate-100 text-slate-500'
               }`}
             >
-              {badgeEditable ? '설정 가능' : '수정 잠김'}
+              {badgeEditable ? t('badgeEditable') : t('badgeLocked')}
             </span>
           </div>
 
           {challenge.status === 'ACTIVE' && (
             <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4">
               <p className="text-sm font-bold text-amber-800">
-                운영 중에는 완료 배지를 변경할 수 없습니다.
+                {t('badgeActiveTitle')}
               </p>
 
               <p className="mt-1 text-xs leading-5 text-amber-700">
-                현재 지급 중인 배지 버전을 보호하기 위해 변경이 잠겨 있습니다.
-                수정하려면 Challenge 운영을 먼저 일시 중단해주세요.
+                {t('badgeActiveNotice')}
               </p>
             </div>
           )}
@@ -2023,16 +2738,27 @@ export default function EditInstitutionChallengePage() {
 
                 <div className="mt-5 text-center">
                   <p className="font-black text-slate-900">
-                    {badgeName.trim() || '배지 이름'}
+                    {previewBadgeName || t('badgeName')}
                   </p>
+                  {foreignLocale &&
+                    badgeName.trim() &&
+                    previewBadgeName !== badgeName.trim() && (
+                      <p className="mt-1 wrap-break-word text-sm font-medium text-slate-700">
+                        {badgeName.trim()}
+                      </p>
+                    )}
+                  {foreignLocale && (
+                    <p className="mt-2 text-xs text-slate-500">
+                      {badgeCopy.draftPreview}
+                    </p>
+                  )}
 
                   <p className="mt-2 text-lg tracking-wider text-amber-500">
-                    {difficulty ? '★'.repeat(difficulty) : '난이도 미설정'}
+                    {difficulty ? '★'.repeat(difficulty) : t('difficultyUnset')}
                   </p>
 
                   <p className="mt-3 text-xs leading-5 text-slate-500">
-                    {badgeDescription.trim() ||
-                      'Challenge를 완료한 여행자에게 지급되는 배지입니다.'}
+                    {previewBadgeDescription || t('badgeDefaultDescription')}
                   </p>
                 </div>
               </div>
@@ -2042,12 +2768,11 @@ export default function EditInstitutionChallengePage() {
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <p className="text-sm font-bold text-slate-800">
-                        이미지 표시 조정
+                        {t('transformTitle')}
                       </p>
 
                       <p className="mt-1 text-xs leading-5 text-slate-500">
-                        위 미리보기를 보면서 이미지 크기와 위치를 조절할 수
-                        있습니다.
+                        {t('transformDescription')}
                       </p>
                     </div>
 
@@ -2057,7 +2782,7 @@ export default function EditInstitutionChallengePage() {
                       disabled={!badgeEditable || badgeBusy}
                       className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                     >
-                      기본값
+                      {t('resetTransform')}
                     </button>
                   </div>
 
@@ -2067,11 +2792,11 @@ export default function EditInstitutionChallengePage() {
                         htmlFor="badgeImageScale"
                         className="text-xs font-bold text-slate-700"
                       >
-                        이미지 크기
+                        {t('imageScale')}
                       </label>
 
                       <span className="rounded-lg bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-700">
-                        {badgeImageScale.toFixed(0)}%
+                        {formatPercent(badgeImageScale)}
                       </span>
                     </div>
 
@@ -2096,11 +2821,11 @@ export default function EditInstitutionChallengePage() {
                         htmlFor="badgeImagePositionX"
                         className="text-xs font-bold text-slate-700"
                       >
-                        가로 위치
+                        {t('imageX')}
                       </label>
 
                       <span className="rounded-lg bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-700">
-                        {badgeImagePositionX.toFixed(0)}%
+                        {formatPercent(badgeImagePositionX)}
                       </span>
                     </div>
 
@@ -2125,11 +2850,11 @@ export default function EditInstitutionChallengePage() {
                         htmlFor="badgeImagePositionY"
                         className="text-xs font-bold text-slate-700"
                       >
-                        세로 위치
+                        {t('imageY')}
                       </label>
 
                       <span className="rounded-lg bg-violet-50 px-2.5 py-1 text-xs font-bold text-violet-700">
-                        {badgeImagePositionY.toFixed(0)}%
+                        {formatPercent(badgeImagePositionY)}
                       </span>
                     </div>
 
@@ -2152,15 +2877,17 @@ export default function EditInstitutionChallengePage() {
 
               <div className="mt-4 rounded-2xl border border-violet-100 bg-violet-50 p-4">
                 <p className="text-xs font-bold text-violet-700">
-                  현재 ACTIVE Mission
+                  {t('activeMissions')}
                 </p>
 
                 <p className="mt-1 text-2xl font-black text-violet-900">
-                  {activeMissionCount}개
+                  {t('missionCount', { count: activeMissionCount })}
                 </p>
 
                 <p className="mt-2 text-xs leading-5 text-violet-700">
-                  자동 배지 형태: {getBadgeShapeLabel(badgeShape)}
+                  {t('automaticShape', {
+                    shape: badgeT(`shapes.${badgeShape}`),
+                  })}
                 </p>
               </div>
             </div>
@@ -2169,11 +2896,11 @@ export default function EditInstitutionChallengePage() {
               {/* 난이도 */}
               <div>
                 <p className="text-sm font-bold text-slate-800">
-                  Challenge 난이도
+                  {t('difficulty')}
                 </p>
 
                 <p className="mt-1 text-xs text-slate-500">
-                  별은 채워진 개수만 표시됩니다.
+                  {t('difficultyHint')}
                 </p>
 
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -2199,59 +2926,171 @@ export default function EditInstitutionChallengePage() {
                 </div>
               </div>
 
-              {/* 배지 이름 */}
-              <div className="mt-6">
-                <label
-                  htmlFor="badgeName"
-                  className="text-sm font-bold text-slate-800"
-                >
-                  배지 이름
-                </label>
-
-                <input
-                  id="badgeName"
-                  type="text"
-                  value={badgeName}
-                  onChange={(event) => setBadgeName(event.target.value)}
-                  disabled={!badgeEditable || badgeBusy}
-                  maxLength={100}
-                  placeholder="예: 서울 역사 탐험가"
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-100 disabled:cursor-not-allowed disabled:bg-slate-100"
-                />
-
-                <p className="mt-1 text-right text-xs text-slate-400">
-                  {badgeName.length} / 100
-                </p>
-              </div>
-
-              {/* 배지 설명 */}
-              <div className="mt-6">
-                <label
-                  htmlFor="badgeDescription"
-                  className="text-sm font-bold text-slate-800"
-                >
-                  배지 설명
-                </label>
-
-                <textarea
-                  id="badgeDescription"
-                  value={badgeDescription}
-                  onChange={(event) => setBadgeDescription(event.target.value)}
-                  disabled={!badgeEditable || badgeBusy}
-                  maxLength={500}
-                  rows={4}
-                  placeholder="이 배지를 획득한 의미를 설명해주세요."
-                  className="mt-2 w-full resize-y rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-100 disabled:cursor-not-allowed disabled:bg-slate-100"
-                />
-
-                <p className="mt-1 text-right text-xs text-slate-400">
-                  {badgeDescription.length} / 500
-                </p>
-              </div>
+              {/* 배지 이름 및 설명: 원본과 외국어 번역을 분리 */}
+              {foreignLocale &&
+                (badgeTranslationLoading ||
+                  badgeTranslationError ||
+                  badgeOriginalDirty) && (
+                  <div className="mt-6 rounded-xl bg-sky-50 p-3 text-xs leading-5 text-sky-700">
+                    {badgeTranslationLoading && (
+                      <p role="status">{copy.loading}</p>
+                    )}
+                    {badgeTranslationError && (
+                      <div role="alert">
+                        <p>{copy.failed}</p>
+                        <button
+                          type="button"
+                          onClick={reloadBadgeTranslations}
+                          disabled={badgeBusy || badgeTranslationLoading}
+                          className="mt-2 rounded-lg border bg-white px-3 py-2 font-bold disabled:opacity-50"
+                        >
+                          {copy.retry}
+                        </button>
+                      </div>
+                    )}
+                    {badgeOriginalDirty && <p>{badgeCopy.originalRequired}</p>}
+                  </div>
+                )}
+              {BADGE_TRANSLATION_FIELDS.map((field) => {
+                const isName = field === 'name'
+                const original = isName ? badgeName : badgeDescription
+                const persistedOriginal = isName
+                  ? challenge.badgeName
+                  : challenge.badgeDescription
+                const value = foreignLocale
+                  ? (activeBadgeDraft?.[field] ?? '')
+                  : original
+                const limit = foreignLocale
+                  ? BADGE_TRANSLATION_LIMITS[field]
+                  : isName
+                    ? 100
+                    : 500
+                const disabled = foreignLocale
+                  ? !challengeEditable ||
+                    badgeTranslationDisabled ||
+                    (!persistedOriginal?.trim() && !value)
+                  : !badgeEditable || badgeBusy || badgeTranslationDirty
+                const inputId = isName ? 'badgeName' : 'badgeDescription'
+                const label = t(inputId)
+                const change = (value: string) => {
+                  if (foreignLocale) editBadgeTranslation(field, value)
+                  else if (isName) setBadgeName(value)
+                  else setBadgeDescription(value)
+                }
+                const inputClass =
+                  'mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-100 disabled:cursor-not-allowed disabled:bg-slate-100'
+                return (
+                  <div key={field} className="mt-6">
+                    <label
+                      htmlFor={inputId}
+                      className="text-sm font-bold text-slate-800"
+                    >
+                      {label}
+                    </label>
+                    {isName ? (
+                      <input
+                        id={inputId}
+                        type="text"
+                        value={value}
+                        maxLength={limit}
+                        disabled={disabled}
+                        onChange={(event) => change(event.target.value)}
+                        placeholder={
+                          foreignLocale
+                            ? copy.missing
+                            : t('badgeNamePlaceholder')
+                        }
+                        className={inputClass}
+                      />
+                    ) : (
+                      <textarea
+                        id={inputId}
+                        rows={4}
+                        value={value}
+                        maxLength={limit}
+                        disabled={disabled}
+                        onChange={(event) => change(event.target.value)}
+                        placeholder={
+                          foreignLocale
+                            ? copy.missing
+                            : t('badgeDescriptionPlaceholder')
+                        }
+                        className={`${inputClass} resize-y`}
+                      />
+                    )}
+                    <p className="mt-1 text-right text-xs text-slate-400">
+                      {format.number(value.length)} / {format.number(limit)}
+                    </p>
+                    {foreignLocale && (
+                      <div className="mt-2 rounded-lg bg-slate-50 p-3">
+                        <p className="text-xs font-semibold text-slate-500">
+                          {badgeCopy.original}
+                        </p>
+                        <p className="mt-1 whitespace-pre-wrap wrap-break-word text-sm font-medium text-slate-700">
+                          {persistedOriginal || '—'}
+                        </p>
+                        {!persistedOriginal?.trim() && (
+                          <p className="mt-1 text-xs text-amber-700">
+                            {badgeCopy.originalRequired}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+              {badgeTranslationDirty && (
+                <p className="mt-3 text-sm text-amber-700">{copy.unsaved}</p>
+              )}
+              {foreignLocale && (
+                <div className="mt-5 border-b border-slate-100 pb-5">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void saveBadgeTranslation()}
+                      disabled={
+                        !challengeEditable ||
+                        badgeTranslationDisabled ||
+                        !activeBadgeDirty
+                      }
+                      className="rounded-xl bg-violet-600 px-4 py-3 text-sm font-bold text-white disabled:bg-slate-300"
+                    >
+                      {badgeTranslationSaving ? t('saving') : badgeCopy.save}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={discardBadgeTranslation}
+                      disabled={
+                        badgeTranslationSaving ||
+                        badgeTranslationLoading ||
+                        badgeBusy ||
+                        !activeBadgeDirty
+                      }
+                      className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-bold text-slate-700 disabled:opacity-50"
+                    >
+                      {copy.reset}
+                    </button>
+                  </div>
+                  {badgeTranslationSavedLocale === foreignLocale && (
+                    <p role="status" className="mt-2 text-sm text-emerald-700">
+                      {copy.saved}
+                    </p>
+                  )}
+                  <Link
+                    href={`/institution/challenges/${challenge.id}/translations`}
+                    onClick={guardLeave}
+                    className="mt-3 inline-block text-sm font-bold text-sky-700 hover:underline"
+                  >
+                    {badgeCopy.manage}
+                  </Link>
+                </div>
+              )}
 
               {/* 테두리 색상 */}
               <div className="mt-6">
-                <p className="text-sm font-bold text-slate-800">테두리 색상</p>
+                <p className="text-sm font-bold text-slate-800">
+                  {t('borderColor')}
+                </p>
 
                 <div className="mt-3 flex items-center gap-3">
                   <input
@@ -2280,7 +3119,7 @@ export default function EditInstitutionChallengePage() {
               {/* 중앙 디자인 선택 */}
               <div className="mt-6">
                 <p className="text-sm font-bold text-slate-800">
-                  배지 중앙 디자인
+                  {t('centerDesign')}
                 </p>
 
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -2294,10 +3133,12 @@ export default function EditInstitutionChallengePage() {
                         : 'border-slate-200 bg-white hover:border-violet-300'
                     } disabled:cursor-not-allowed disabled:bg-slate-100`}
                   >
-                    <p className="font-bold text-slate-900">기본 아이콘</p>
+                    <p className="font-bold text-slate-900">
+                      {t('defaultIcon')}
+                    </p>
 
                     <p className="mt-1 text-xs leading-5 text-slate-500">
-                      서비스에서 제공하는 아이콘을 사용합니다.
+                      {t('defaultIconDescription')}
                     </p>
                   </button>
 
@@ -2311,10 +3152,12 @@ export default function EditInstitutionChallengePage() {
                         : 'border-slate-200 bg-white hover:border-violet-300'
                     } disabled:cursor-not-allowed disabled:bg-slate-100`}
                   >
-                    <p className="font-bold text-slate-900">직접 이미지</p>
+                    <p className="font-bold text-slate-900">
+                      {t('customImage')}
+                    </p>
 
                     <p className="mt-1 text-xs leading-5 text-slate-500">
-                      기관이 직접 올린 이미지를 중앙에 표시합니다.
+                      {t('customImageDescription')}
                     </p>
                   </button>
                 </div>
@@ -2324,7 +3167,7 @@ export default function EditInstitutionChallengePage() {
               {badgeCenterType === 'ICON' && (
                 <div className="mt-5">
                   <p className="text-sm font-bold text-slate-800">
-                    중앙 아이콘 선택
+                    {t('selectIcon')}
                   </p>
 
                   <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-6">
@@ -2337,7 +3180,7 @@ export default function EditInstitutionChallengePage() {
                           type="button"
                           onClick={() => setBadgeIcon(option.value)}
                           disabled={!badgeEditable || badgeBusy}
-                          title={option.label}
+                          title={t(option.label)}
                           className={`rounded-2xl border p-3 text-center transition ${
                             selected
                               ? 'border-violet-500 bg-violet-50 ring-2 ring-violet-100'
@@ -2347,7 +3190,7 @@ export default function EditInstitutionChallengePage() {
                           <span className="text-2xl">{option.icon}</span>
 
                           <p className="mt-1 text-[11px] font-bold text-slate-600">
-                            {option.label}
+                            {t(option.label)}
                           </p>
                         </button>
                       )
@@ -2362,16 +3205,18 @@ export default function EditInstitutionChallengePage() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-bold text-slate-800">
-                        중앙 이미지
+                        {t('centerImage')}
                       </p>
 
                       <p className="mt-1 text-xs text-slate-500">
-                        JPG, JPEG, PNG, WEBP · 최대 10MB
+                        {newT('cover.fileLimit')}
                       </p>
                     </div>
 
                     <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-slate-500">
-                      {challenge.hasBadgeCenterImage ? '등록됨' : '미등록'}
+                      {challenge.hasBadgeCenterImage
+                        ? t('registered')
+                        : t('unregistered')}
                     </span>
                   </div>
 
@@ -2379,7 +3224,7 @@ export default function EditInstitutionChallengePage() {
                     <div className="mt-4 flex justify-center">
                       <img
                         src={displayedBadgeImageUrl}
-                        alt="완료 배지 중앙 이미지 미리보기"
+                        alt={t('centerImageAlt')}
                         className="h-28 w-28 rounded-2xl border border-slate-200 bg-white object-cover"
                       />
                     </div>
@@ -2392,8 +3237,7 @@ export default function EditInstitutionChallengePage() {
                       </p>
 
                       <p className="mt-1 text-xs text-slate-400">
-                        {(selectedBadgeImage.size / (1024 * 1024)).toFixed(2)}{' '}
-                        MB
+                        {formatImageSize(selectedBadgeImage.size)}
                       </p>
                     </div>
                   )}
@@ -2417,8 +3261,8 @@ export default function EditInstitutionChallengePage() {
                       }`}
                     >
                       {challenge.hasBadgeCenterImage
-                        ? '다른 이미지 선택'
-                        : '이미지 선택'}
+                        ? t('chooseAnotherImage')
+                        : t('chooseImage')}
                     </label>
 
                     {selectedBadgeImage && (
@@ -2430,10 +3274,10 @@ export default function EditInstitutionChallengePage() {
                           className="rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                         >
                           {badgeImageSaving
-                            ? '이미지 저장 중...'
+                            ? t('imageSaving')
                             : challenge.hasBadgeCenterImage
-                              ? '이미지 교체'
-                              : '이미지 등록'}
+                              ? t('imageReplace')
+                              : t('imageRegister')}
                         </button>
 
                         <button
@@ -2442,7 +3286,7 @@ export default function EditInstitutionChallengePage() {
                           disabled={badgeBusy}
                           className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed"
                         >
-                          선택 취소
+                          {newT('cover.cancelSelection')}
                         </button>
                       </>
                     )}
@@ -2454,7 +3298,9 @@ export default function EditInstitutionChallengePage() {
                         disabled={!badgeEditable || badgeBusy}
                         className="rounded-xl border border-red-200 bg-white px-4 py-2.5 text-sm font-bold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                       >
-                        {badgeImageDeleting ? '삭제 중...' : '이미지 삭제'}
+                        {badgeImageDeleting
+                          ? t('imageDeleting')
+                          : t('imageDelete')}
                       </button>
                     )}
                   </div>
@@ -2464,7 +3310,7 @@ export default function EditInstitutionChallengePage() {
               {badgeMessage && (
                 <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
                   <p className="text-sm font-semibold text-emerald-700">
-                    {badgeMessage}
+                    {t(badgeMessage)}
                   </p>
                 </div>
               )}
@@ -2472,7 +3318,7 @@ export default function EditInstitutionChallengePage() {
               {badgeError && (
                 <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4">
                   <p className="text-sm font-semibold text-red-700">
-                    {badgeError}
+                    {renderError(badgeError)}
                   </p>
                 </div>
               )}
@@ -2481,10 +3327,19 @@ export default function EditInstitutionChallengePage() {
                 <button
                   type="button"
                   onClick={handleSaveBadgeSettings}
-                  disabled={!badgeEditable || badgeBusy}
+                  disabled={
+                    !badgeEditable ||
+                    badgeBusy ||
+                    badgeTranslationDirty ||
+                    (!!foreignLocale && badgeOriginalDirty)
+                  }
                   className="rounded-xl bg-violet-600 px-5 py-3 text-sm font-bold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
-                  {badgeSaving ? '배지 설정 저장 중...' : '완료 배지 설정 저장'}
+                  {badgeSaving
+                    ? t('badgeSaving')
+                    : foreignLocale
+                      ? badgeCopy.common
+                      : t('badgeSave')}
                 </button>
               </div>
             </div>
@@ -2494,26 +3349,70 @@ export default function EditInstitutionChallengePage() {
         {/* 기본정보 수정 */}
         <form
           onSubmit={handleSubmit}
+          onKeyDown={(event) => {
+            if (
+              foreignLocale &&
+              event.key === 'Enter' &&
+              event.target instanceof HTMLInputElement &&
+              ['title', 'region'].includes(event.target.id)
+            )
+              event.preventDefault()
+          }}
           className="mt-8 rounded-3xl border border-slate-200 bg-white p-7 shadow-sm"
         >
+          <div className="mb-5 rounded-xl bg-sky-50 p-4 text-sm leading-6 text-sky-700">
+            {foreignLocale ? copy.foreign : copy.hint}
+            {foreignLocale && translationLoading && (
+              <p role="status">{copy.loading}</p>
+            )}
+            {foreignLocale && translationError && (
+              <div role="alert" className="mt-2 text-red-700">
+                <p>{copy.failed}</p>
+                <button
+                  type="button"
+                  onClick={reloadTranslations}
+                  disabled={
+                    translationLoading || translationSaving || anyCommonBusy
+                  }
+                  className="mt-2 rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold disabled:opacity-50"
+                >
+                  {copy.retry}
+                </button>
+              </div>
+            )}
+          </div>
           <div>
             <label htmlFor="title" className="text-sm font-bold text-slate-800">
-              Challenge 제목
+              {newT('fields.title')}
             </label>
 
             <input
               id="title"
               type="text"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              disabled={!challengeEditable || saving}
-              maxLength={100}
-              required
+              value={foreignLocale ? (activeDraft?.title ?? '') : title}
+              onChange={(event) =>
+                foreignLocale
+                  ? editTranslation('title', event.target.value)
+                  : setTitle(event.target.value)
+              }
+              disabled={
+                !challengeEditable ||
+                anyCommonBusy ||
+                translationSaving ||
+                badgeTranslationSaving ||
+                (!!foreignLocale && translationDisabled)
+              }
+              maxLength={foreignLocale ? TRANSLATION_LIMITS.title : 100}
+              required={!foreignLocale}
+              placeholder={foreignLocale ? copy.missing : undefined}
               className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
             />
 
             <p className="mt-1 text-right text-xs text-slate-400">
-              {title.length} / 100
+              {format.number(
+                foreignLocale ? (activeDraft?.title.length ?? 0) : title.length,
+              )}{' '}
+              / {format.number(foreignLocale ? TRANSLATION_LIMITS.title : 100)}
             </p>
           </div>
 
@@ -2522,21 +3421,42 @@ export default function EditInstitutionChallengePage() {
               htmlFor="description"
               className="text-sm font-bold text-slate-800"
             >
-              설명
+              {newT('fields.description')}
             </label>
 
             <textarea
               id="description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              disabled={!challengeEditable || saving}
-              maxLength={2000}
+              value={
+                foreignLocale ? (activeDraft?.description ?? '') : description
+              }
+              onChange={(event) =>
+                foreignLocale
+                  ? editTranslation('description', event.target.value)
+                  : setDescription(event.target.value)
+              }
+              disabled={
+                !challengeEditable ||
+                anyCommonBusy ||
+                translationSaving ||
+                badgeTranslationSaving ||
+                (!!foreignLocale && translationDisabled)
+              }
+              maxLength={foreignLocale ? TRANSLATION_LIMITS.description : 2000}
               rows={7}
+              placeholder={foreignLocale ? copy.missing : undefined}
               className="mt-2 w-full resize-y rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
             />
 
             <p className="mt-1 text-right text-xs text-slate-400">
-              {description.length} / 2000
+              {format.number(
+                foreignLocale
+                  ? (activeDraft?.description.length ?? 0)
+                  : description.length,
+              )}{' '}
+              /{' '}
+              {format.number(
+                foreignLocale ? TRANSLATION_LIMITS.description : 2000,
+              )}
             </p>
           </div>
 
@@ -2545,28 +3465,74 @@ export default function EditInstitutionChallengePage() {
               htmlFor="region"
               className="text-sm font-bold text-slate-800"
             >
-              지역
+              {newT('fields.region')}
             </label>
 
             <input
               id="region"
               type="text"
-              value={region}
-              onChange={(event) => setRegion(event.target.value)}
-              disabled={!challengeEditable || saving}
-              maxLength={100}
-              placeholder="예: 경기도"
+              value={foreignLocale ? (activeDraft?.region ?? '') : region}
+              onChange={(event) =>
+                foreignLocale
+                  ? editTranslation('region', event.target.value)
+                  : setRegion(event.target.value)
+              }
+              disabled={
+                !challengeEditable ||
+                anyCommonBusy ||
+                translationSaving ||
+                badgeTranslationSaving ||
+                (!!foreignLocale && translationDisabled)
+              }
+              maxLength={foreignLocale ? TRANSLATION_LIMITS.region : 100}
+              placeholder={
+                foreignLocale ? copy.missing : t('regionPlaceholder')
+              }
               className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
             />
           </div>
 
+          {translationDirty && (
+            <p className="mt-4 text-sm text-amber-700">{copy.unsaved}</p>
+          )}
+          {foreignLocale && (
+            <div className="mt-5 border-b border-slate-100 pb-5">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void saveTranslation()}
+                  disabled={
+                    !challengeEditable || translationDisabled || !activeDirty
+                  }
+                  className="rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white disabled:bg-slate-300"
+                >
+                  {translationSaving ? t('saving') : copy.save}
+                </button>
+                <button
+                  type="button"
+                  onClick={discardTranslation}
+                  disabled={translationDisabled || !activeDirty}
+                  className="rounded-xl border border-slate-300 px-5 py-3 text-sm font-bold text-slate-700 disabled:opacity-50"
+                >
+                  {copy.reset}
+                </button>
+              </div>
+              {translationSavedLocale === foreignLocale && (
+                <p role="status" className="mt-2 text-sm text-emerald-700">
+                  {copy.saved}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="mt-6">
             <div>
-              <p className="text-sm font-bold text-slate-800">추천 이동수단</p>
+              <p className="text-sm font-bold text-slate-800">
+                {t('routeTitle')}
+              </p>
 
               <p className="mt-1 text-xs leading-5 text-slate-500">
-                Challenge 요약 지도에서 Mission 간 추천 이동 경로를 계산할 때
-                사용할 이동수단입니다. Mission 수행 순서를 강제하지는 않습니다.
+                {t('routeDescription')}
               </p>
             </div>
 
@@ -2575,21 +3541,21 @@ export default function EditInstitutionChallengePage() {
                 [
                   {
                     value: 'WALKING',
-                    label: '도보',
+                    label: publicT('walking'),
                     icon: '🚶',
-                    description: '걸어서 이동하는 경로',
+                    description: t('walkingDescription'),
                   },
                   {
                     value: 'CYCLING',
-                    label: '자전거',
+                    label: publicT('cycling'),
                     icon: '🚲',
-                    description: '자전거 이동 경로',
+                    description: t('cyclingDescription'),
                   },
                   {
                     value: 'DRIVING',
-                    label: '자동차',
+                    label: publicT('driving'),
                     icon: '🚗',
-                    description: '자동차 이동 경로',
+                    description: t('drivingDescription'),
                   },
                 ] satisfies Array<{
                   value: ChallengeRouteMode
@@ -2604,7 +3570,10 @@ export default function EditInstitutionChallengePage() {
                   <label
                     key={option.value}
                     className={`rounded-2xl border p-4 transition ${
-                      !challengeEditable || saving
+                      !challengeEditable ||
+                      anyCommonBusy ||
+                      translationSaving ||
+                      badgeTranslationSaving
                         ? 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-70'
                         : selected
                           ? 'cursor-pointer border-sky-500 bg-sky-50 ring-2 ring-sky-100'
@@ -2617,7 +3586,12 @@ export default function EditInstitutionChallengePage() {
                       value={option.value}
                       checked={selected}
                       onChange={() => setRouteMode(option.value)}
-                      disabled={!challengeEditable || saving}
+                      disabled={
+                        !challengeEditable ||
+                        anyCommonBusy ||
+                        translationSaving ||
+                        badgeTranslationSaving
+                      }
                       className="sr-only"
                     />
 
@@ -2647,24 +3621,26 @@ export default function EditInstitutionChallengePage() {
 
             {challenge.status === 'ACTIVE' && (
               <p className="mt-3 text-xs font-semibold text-emerald-600">
-                추천 이동수단은 운영 중에도 변경할 수 있습니다.
+                {t('routeActiveHint')}
               </p>
             )}
           </div>
 
           <div className="mt-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-bold text-slate-800">운영 기간</p>
+              <p className="text-sm font-bold text-slate-800">
+                {newT('fields.period')}
+              </p>
 
               {challenge.status === 'ACTIVE' && (
                 <span className="text-xs font-bold text-amber-600">
-                  운영 중에는 변경할 수 없습니다.
+                  {t('periodLocked')}
                 </span>
               )}
 
               {challenge.status === 'PAUSED' && (
                 <span className="text-xs font-bold text-amber-700">
-                  운영 중단 상태에서는 변경할 수 있습니다.
+                  {t('periodPaused')}
                 </span>
               )}
             </div>
@@ -2675,7 +3651,7 @@ export default function EditInstitutionChallengePage() {
                   htmlFor="startAt"
                   className="text-xs font-bold text-slate-600"
                 >
-                  운영 시작 일시
+                  {detailT('startAt')}
                 </label>
 
                 <input
@@ -2683,7 +3659,12 @@ export default function EditInstitutionChallengePage() {
                   type="datetime-local"
                   value={startAt}
                   onChange={(event) => setStartAt(event.target.value)}
-                  disabled={!datesEditable || saving}
+                  disabled={
+                    !datesEditable ||
+                    anyCommonBusy ||
+                    translationSaving ||
+                    badgeTranslationSaving
+                  }
                   className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500"
                 />
               </div>
@@ -2693,7 +3674,7 @@ export default function EditInstitutionChallengePage() {
                   htmlFor="endAt"
                   className="text-xs font-bold text-slate-600"
                 >
-                  운영 종료 일시
+                  {detailT('endAt')}
                 </label>
 
                 <input
@@ -2701,7 +3682,12 @@ export default function EditInstitutionChallengePage() {
                   type="datetime-local"
                   value={endAt}
                   onChange={(event) => setEndAt(event.target.value)}
-                  disabled={!datesEditable || saving}
+                  disabled={
+                    !datesEditable ||
+                    anyCommonBusy ||
+                    translationSaving ||
+                    badgeTranslationSaving
+                  }
                   className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500"
                 />
               </div>
@@ -2709,36 +3695,52 @@ export default function EditInstitutionChallengePage() {
 
             {datesEditable && (
               <p className="mt-3 text-xs leading-5 text-slate-500">
-                운영 종료 일시를 비워두면 기관이 직접 최종 종료할 때까지 운영할
-                수 있습니다.
+                {t('periodHint')}
               </p>
             )}
           </div>
 
           {saveError && (
             <div className="mt-6 rounded-xl bg-red-50 p-4">
-              <p className="text-sm font-semibold text-red-700">{saveError}</p>
+              <p className="text-sm font-semibold text-red-700">
+                {renderError(saveError)}
+              </p>
             </div>
           )}
 
           <div className="mt-8 flex flex-wrap justify-end gap-3 border-t border-slate-100 pt-6">
             <Link
               href={`/institution/challenges/${challenge.id}`}
+              onClick={guardLeave}
               className="rounded-xl border border-slate-300 bg-white px-6 py-3 font-bold text-slate-700 transition hover:bg-slate-50"
             >
-              취소
+              {newT('actions.cancel')}
             </Link>
 
             <button
               type="submit"
-              disabled={!challengeEditable || saving}
+              disabled={
+                !challengeEditable ||
+                anyCommonBusy ||
+                translationSaving ||
+                badgeTranslationSaving ||
+                badgeTranslationDirty ||
+                badgeOriginalDirty ||
+                translationDirty
+              }
               className={`rounded-xl px-6 py-3 font-bold transition ${
-                !challengeEditable || saving
+                !challengeEditable ||
+                anyCommonBusy ||
+                translationSaving ||
+                badgeTranslationSaving ||
+                badgeTranslationDirty ||
+                badgeOriginalDirty ||
+                translationDirty
                   ? 'cursor-not-allowed bg-slate-200 text-slate-500'
                   : 'bg-sky-600 text-white hover:bg-sky-700'
               }`}
             >
-              {saving ? '저장 중...' : '변경사항 저장'}
+              {saving ? t('saving') : foreignLocale ? copy.common : t('save')}
             </button>
           </div>
         </form>
@@ -2774,28 +3776,6 @@ function getBadgeShape(activeMissionCount: number): BadgeShape {
   return 'SHIELD'
 }
 
-function getBadgeShapeLabel(shape: BadgeShape) {
-  switch (shape) {
-    case 'CIRCLE':
-      return '원형'
-
-    case 'TRIANGLE':
-      return '정삼각형'
-
-    case 'DIAMOND':
-      return '마름모'
-
-    case 'PENTAGON':
-      return '오각형'
-
-    case 'HEXAGON':
-      return '육각형'
-
-    case 'SHIELD':
-      return '방패형'
-  }
-}
-
 /*
  * SVG 기반 완료 배지 실시간 미리보기
  */
@@ -2818,6 +3798,9 @@ function BadgePreview({
   imagePositionX: number
   imagePositionY: number
 }) {
+  const t = useTranslations('EditChallenge')
+  const badgeT = useTranslations('BadgeCabinet')
+
   const path = getBadgeSvgPath(shape)
 
   const baseImageSize = 176
@@ -2836,7 +3819,7 @@ function BadgePreview({
         viewBox="0 0 200 200"
         className="h-full w-full drop-shadow-lg"
         role="img"
-        aria-label={`${getBadgeShapeLabel(shape)} 완료 배지 미리보기`}
+        aria-label={t('badgePreviewAlt', { shape: badgeT(`shapes.${shape}`) })}
       >
         <defs>
           <clipPath id="badge-preview-clip">
